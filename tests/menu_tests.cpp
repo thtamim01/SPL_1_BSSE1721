@@ -157,6 +157,26 @@ int main()
               session.calls.size() == 1 && session.says("status 2") && session.says("Goodbye"),
               "Command status lost");
     });
+    test("new index menu options dispatch to the shared commands", [&]
+    {
+        Session session;
+        const std::string newPath = "a new saved index.txt";
+        const auto input = "11\n" + folder + "\n\"" + newPath + "\"\n12\n" + folder + "\n" + file +
+                           "\n13\n" + folder + "\n" + file + "\n14\n" + file + "\n .TXT \n0\n";
+        check(session.run(input, false) == 0 &&
+              session.calls == std::vector<Arguments>{{"--save-index", folder, newPath},
+                  {"--refresh-index", folder, file}, {"--check-index", folder, file},
+                  {"--find-extension", file, ".TXT"}} && session.says("Goodbye"),
+              "An index menu option dispatched incorrect arguments");
+    });
+    test("blank new index path and empty extension are rejected", [&]
+    {
+        Session session;
+        const auto input = "11\n" + folder + "\n   \n14\n" + file + "\n   \n0\n";
+        check(session.run(input) == 0 && session.calls.empty() &&
+              session.says("Enter a new index path.") && session.says("Enter a file extension."),
+              "Empty input reached the dispatcher");
+    });
     std::cout << "MENU RESULT: " << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;
 }

@@ -1,9 +1,40 @@
 #include "../src/file_index.hpp"
+
+#include <chrono>
 #include <functional>
 #include <iostream>
 #include <stdexcept>
 
 using namespace folderflow;
+
+namespace
+{
+class TempDirectory
+{
+public:
+    TempDirectory()
+    {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        for (int attempt = 0; attempt < 20; ++attempt)
+        {
+            path = fs::temp_directory_path() /
+                   ("folderflow-index-test-" + std::to_string(stamp) + "-" + std::to_string(attempt));
+            if (fs::create_directory(path))
+                return;
+        }
+        throw std::runtime_error("Could not create an owned index fixture");
+    }
+
+    ~TempDirectory()
+    {
+        std::error_code ignored;
+        fs::remove_all(path, ignored);
+    }
+
+    fs::path path;
+};
+}
+
 void check(bool condition) { if (!condition) throw std::runtime_error("check failed"); }
 FileMetadata file(const fs::path& path, std::string extension, std::uintmax_t bytes = 10)
 {
@@ -82,14 +113,16 @@ int main()
         for (int n = 0; n < 100; ++n) i.add(file("item" + std::to_string(n), "", n));
         check(first && first->sizeBytes == 1 && i.size() == 101);
     });
-        test("index saves and reloads", [] {
-        const fs::path savedIndex =
-            fs::temp_directory_path() / "folderflow_index_test.txt";
+    test("index saves and reloads without overwriting an existing file", [] {
+        TempDirectory fixture;
+        const fs::path savedIndex = fixture.path / "saved.index";
 
         FileIndex original;
         check(original.add(file("a.txt", ".txt", 10)));
         check(original.add(file("nested/b.log", ".log", 20)));
         check(original.saveToFile(savedIndex));
+        FileIndex replacement;
+        check(!replacement.saveToFile(savedIndex));
 
         FileIndex restored;
         check(restored.loadFromFile(savedIndex));
@@ -98,11 +131,8 @@ int main()
         check(restored.findByPath("a.txt")->sizeBytes == 10);
         check(restored.findByPath("nested/b.log")->sizeBytes == 20);
         check(restored.findByExtension("txt").size() == 1);
-
-        std::error_code error;
-        fs::remove(savedIndex, error);
     });
-        test("findByName matches partial filenames and handles no match", [] {
+    test("findByName matches partial filenames and handles no match", [] {
         FileIndex index;
         check(index.add(file("docs/report.txt", ".txt", 10)));
         check(index.add(file("old_report.docx", ".docx", 20)));
@@ -113,6 +143,30 @@ int main()
         check(matches[0]->relativePath == fs::path("docs/report.txt"));
         check(matches[1]->relativePath == fs::path("old_report.docx"));
         check(index.findByName("missing").empty());
+    });
+    test("custom name search handles exact, beginning, middle and end matches", [] {
+        FileIndex index;
+        check(index.add(file("parent/Example.txt", ".txt")));
+        for (const char* query : {"Example.txt", "Exam", "amp", ".txt"})
+            check(index.findByName(query).size() == 1);
+        for (const char* query : {"", "Example.txt, extra", "example", "parent", "missing"})
+            check(index.findByName(query).empty());
+    });
+    test("custom name search retries overlapping candidate starts", [] {
+        FileIndex index;
+        check(index.add(file("aaaab.txt", ".txt")));
+        check(index.findByName("aaab").size() == 1);
+        check(index.findByName("aaac").empty());
+    });
+    test("custom name search preserves UTF-8 byte matching and path order", [] {
+        FileIndex index;
+        check(index.add(file(fs::u8path(u8"z/caf\u00e9.txt"), ".txt")));
+        check(index.add(file(fs::u8path(u8"a/caf\u00e9.txt"), ".txt")));
+        const auto matches = index.findByName(u8"f\u00e9");
+        check(matches.size() == 2);
+        check(matches[0]->relativePath == fs::u8path(u8"a/caf\u00e9.txt"));
+        check(matches[1]->relativePath == fs::u8path(u8"z/caf\u00e9.txt"));
+        check(index.findByName(std::string(1, '\xA9')).size() == 2);
     });
     std::cout << "INDEX RESULT: " << passed << " passed, " << failed << " failed\n";
     return failed == 0 ? 0 : 1;

@@ -12,6 +12,7 @@
 
 #include "rule_config.hpp"
 #include "file_index.hpp"
+#include "index_management.hpp"
 #include "application.hpp"
 #include "menu.hpp"
 #include "scanner.hpp"
@@ -659,32 +660,23 @@ int runCommand(int argc, const char* const argv[], std::istream& consoleInput,
         consoleOutput << "Loaded rules: " << result.rules.size() << '\n';
         return 0;
         }
-    if (command == "--save-index" && argc == 4)
+    if ((command == "--save-index" || command == "--refresh-index" ||
+         command == "--check-index") && argc == 4)
     {
-        const auto scan = FileScanner{}.scan(fs::u8path(argv[2]));
-        if (!scan.rootValid)
+        try
         {
-            consoleErrors << "Invalid folder path.\n";
+            const auto folder = fs::u8path(argv[2]);
+            const auto indexPath = fs::u8path(argv[3]);
+            if (command == "--check-index")
+                return compareSavedIndex(folder, indexPath, consoleOutput, consoleErrors);
+            return writeSavedIndex(folder, indexPath, command == "--refresh-index",
+                                   consoleInput, consoleOutput, consoleErrors);
+        }
+        catch (const fs::filesystem_error&)
+        {
+            consoleErrors << "Could not resolve the folder or index path.\n";
             return 1;
         }
-
-        if (!scan.complete())
-        {
-            consoleErrors << "Scan incomplete. Index was not saved.\n";
-            return 2;
-        }
-
-        for (const auto& entry : scan.entries)
-            index.add(entry);
-
-        if (!index.saveToFile(fs::u8path(argv[3])))
-        {
-            consoleErrors << "Could not save the index.\n";
-            return 1;
-        }
-
-        consoleOutput << "Saved " << index.size() << " file(s).\n";
-        return 0;
     }
 
     if (command == "--load-index" && argc == 3)
@@ -701,61 +693,29 @@ int runCommand(int argc, const char* const argv[], std::istream& consoleInput,
 
         return 0;
     }
-    if (command == "--check-index" && argc == 4)
+    if ((command == "--find-name" || command == "--find-extension") && argc == 4)
     {
-        if (!index.loadFromFile(fs::u8path(argv[3])))
+        const bool byExtension = command == "--find-extension";
+        if (byExtension && *argv[3] == '\0')
+        {
+            consoleErrors << "Enter a file extension.\n";
+            return 1;
+        }
+        try
+        {
+            if (!index.loadFromFile(fs::u8path(argv[2])))
+            {
+                consoleErrors << "Could not load the index.\n";
+                return 1;
+            }
+        }
+        catch (const fs::filesystem_error&)
         {
             consoleErrors << "Could not load the index.\n";
             return 1;
         }
 
-        const auto scan = FileScanner{}.scan(fs::u8path(argv[2]));
-        if (!scan.rootValid)
-        {
-            consoleErrors << "Invalid folder path.\n";
-            return 1;
-        }
-        if (!scan.complete())
-        {
-            consoleErrors << "Scan incomplete. Cannot compare the index reliably.\n";
-            return 2;
-        }
-
-        FileIndex current;
-        for (const auto& entry : scan.entries)
-            current.add(entry);
-
-        std::size_t changed = 0;
-        std::size_t missing = 0;
-        for (const auto& saved : index.allFiles())
-        {
-            const auto* now = current.findByPath(saved.relativePath);
-            if (!now)
-            {
-                consoleOutput << "[MISSING] " << saved.relativePath.generic_u8string() << '\n';
-                ++missing;
-            }
-            else if (saved.sizeBytes != now->sizeBytes ||
-                     saved.modifiedTime != now->modifiedTime)
-            {
-                consoleOutput << "[CHANGED] " << saved.relativePath.generic_u8string() << '\n';
-                ++changed;
-            }
-        }
-
-        consoleOutput << "Changed: " << changed << ", Missing: " << missing << '\n';
-        return 0;
-    }
-        if (command == "--find-name" && argc == 4)
-    {
-        folderflow::FileIndex searchIndex;
-        if (!searchIndex.loadFromFile(fs::u8path(argv[2])))
-        {
-            consoleErrors << "Could not load the index.\n";
-            return 1;
-        }
-
-        const auto matches = searchIndex.findByName(argv[3]);
+        const auto matches = byExtension ? index.findByExtension(argv[3]) : index.findByName(argv[3]);
         for (const auto* file : matches)
         {
             consoleOutput << file->relativePath.generic_u8string() << '\n';
@@ -785,9 +745,11 @@ int runCommand(int argc, const char* const argv[], std::istream& consoleInput,
               << "  folderflow --list-quarantine <folder>\n"
               << "  folderflow --restore-quarantine <folder> <id>    (asks for YES)\n"
               << "  folderflow --save-index <folder> <index-file>\n"
+              << "  folderflow --refresh-index <folder> <index-file>    (asks for YES)\n"
               << "  folderflow --load-index <index-file>\n"
               << "  folderflow --check-index <folder> <index-file>\n"
               << "  folderflow --find-name <index-file> <name-part>\n"
+              << "  folderflow --find-extension <index-file> <extension>\n"
               << "  folderflow --index-summary <index-file>\n"
               << "  folderflow --check-rules <config-file>\n"
               << "  folderflow --evaluate-rules <folder> <config-file>\n"

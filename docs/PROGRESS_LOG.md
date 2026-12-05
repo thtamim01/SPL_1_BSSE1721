@@ -59,3 +59,23 @@
 - Windows verification: 19 scanner tests passed, 0 failed, 6 skipped; 11 index tests passed, 0 failed. Output saved in docs/evidence/phase2-2.1-windows.txt.
 - Commit/publication reference: pending the tested Windows commit on phase2/2.1-index-data-structures.
 - Next: read learnings/phase2-2.1-file-index.md, run Windows tests, record actual output, commit and push.
+
+## 5 December 2026 — Phase 4.6B interactive index management
+
+- Started from published Phase 4.6A commit `8ed754e3c677259d4014d6d0e848ed1b83de7d5f`.
+- Implemented explicit filename substring matching, menu options 11–14,
+  safe V1 index creation and confirmed refresh, added-file comparison, and
+  extension search. Creation now refuses occupied and in-source destinations.
+- A fresh Windows MSYS2 GCC 16.1.0 run of `scripts/test.ps1` built and ran all
+  seven suites in a disposable checkout. Effective result was 100 passed,
+  0 failed, and 8 skipped. A duplicate symlink skip was counted once as a skip.
+- A real CLI smoke run exercised the new menu and index commands, and the old
+  and new executables read each other's V1 indexes. Windows junction and
+  replacement-blocked checks preserved the old index.
+- Pre-commit verification made refresh cancel when reading confirmation fails
+  and checked that an incomplete comparison reports no changes. The full
+  Windows rerun again recorded 100 passed, 0 failed, and 8 skipped. Injected
+  serialization and validation failures preserved the old index and left no
+  temporary output in disposable copies.
+- Local implementation and verification on `phase4/4.6b-interactive-index-management`.
+  See the [Phase 4.6B guide](../learnings/phase4-4.6b-interactive-index-management.md).

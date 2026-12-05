@@ -1,11 +1,48 @@
 #include "file_index.hpp"
+#include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <iomanip>
-#include <algorithm>
-#include <cctype>
+#include <memory>
+#include <sstream>
 
 namespace folderflow
 {
+namespace
+{
+bool containsSubstring(const std::string& filename, const std::string& query)
+{
+    if (query.empty() || query.size() > filename.size())
+        return false;
+
+    const std::size_t lastStart = filename.size() - query.size();
+    for (std::size_t start = 0; start <= lastStart; ++start)
+    {
+        std::size_t matched = 0;
+        while (matched < query.size() && filename[start + matched] == query[matched])
+            ++matched;
+        if (matched == query.size())
+            return true;
+    }
+    return false;
+}
+
+struct IncompleteIndexFile
+{
+    const fs::path& path;
+    bool complete = false;
+
+    ~IncompleteIndexFile()
+    {
+        if (!complete)
+        {
+            std::error_code ignored;
+            fs::remove(path, ignored);
+        }
+    }
+};
+}
+
 std::string FileIndex::pathKey(const fs::path& path)
 {
     if (path.empty() || path.has_root_path()) return {};
@@ -89,7 +126,7 @@ std::vector<const FileMetadata*> FileIndex::findByName(const std::string& namePa
         const FileMetadata& file = item.second;
         const std::string filename = file.relativePath.filename().generic_u8string();
 
-        if (filename.find(namePart) != std::string::npos)
+        if (containsSubstring(filename, namePart))
             matches.push_back(&file);
     }
 
@@ -111,34 +148,37 @@ std::vector<FileMetadata> FileIndex::allFiles() const
 
 bool FileIndex::saveToFile(const fs::path& filePath) const
 {
-    std::ofstream output(filePath, std::ios::binary | std::ios::trunc);
-    if (!output)
+    // The exclusive open protects an existing path even if it appears during a save.
+#ifdef _WIN32
+    std::FILE* opened = _wfopen(filePath.c_str(), L"wbx");
+#else
+    std::FILE* opened = std::fopen(filePath.c_str(), "wbx");
+#endif
+    if (!opened)
         return false;
 
-    output << "FOLDERFLOW_INDEX 1\n";
+    IncompleteIndexFile pending{filePath};
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> file(opened, std::fclose);
+    if (std::fputs("FOLDERFLOW_INDEX 1\n", file.get()) == EOF)
+        return false;
 
     for (const auto& item : filesByPath_)
     {
-        const FileMetadata& file = item.second;
-        const bool hasSize = file.sizeBytes.has_value();
-        const bool hasModifiedTime = file.modifiedTime.has_value();
-
-        output << std::quoted(file.relativePath.generic_u8string()) << ' '
-               << std::quoted(file.extension) << ' '
-               << hasSize << ' '
-               << (hasSize ? *file.sizeBytes : 0) << ' '
-               << hasModifiedTime << ' '
-               << (hasModifiedTime
-                       ? file.modifiedTime->time_since_epoch().count()
-                       : 0)
-               << '\n';
-
-        if (!output)
+        const FileMetadata& record = item.second;
+        std::ostringstream row;
+        row << std::quoted(record.relativePath.generic_u8string()) << ' '
+            << std::quoted(record.extension) << ' '
+            << record.sizeBytes.has_value() << ' ' << record.sizeBytes.value_or(0) << ' '
+            << record.modifiedTime.has_value() << ' '
+            << (record.modifiedTime ? record.modifiedTime->time_since_epoch().count() : 0)
+            << '\n';
+        const std::string bytes = row.str();
+        if (!row || std::fwrite(bytes.data(), 1, bytes.size(), file.get()) != bytes.size())
             return false;
     }
 
-    output.flush();
-    return output.good();
+    pending.complete = std::fclose(file.release()) == 0;
+    return pending.complete;
 }
 bool FileIndex::loadFromFile(const fs::path& filePath)
 {

@@ -23,6 +23,7 @@ public:
     std::size_t size() const { return filesByPath_.size(); }
     // Returns copies of all indexed records in normalized path order.
     std::vector<FileMetadata> allFiles() const;
+    // Creates a new V1 file and refuses an existing path.
     bool saveToFile(const fs::path& filePath) const;
     bool loadFromFile(const fs::path& filePath);
 

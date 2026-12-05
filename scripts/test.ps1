@@ -48,7 +48,7 @@ try {
 
 $cliExecutable = Join-Path (Join-Path $projectRoot "build") "cli_dispatcher_tests.exe"
 $cliSources = @("tests/cli_dispatcher_tests.cpp", "src/cli_dispatcher.cpp", "src/menu.cpp",
-                "src/application.cpp", "src/scanner.cpp", "src/file_index.cpp",
+                "src/application.cpp", "src/scanner.cpp", "src/file_index.cpp", "src/index_management.cpp",
                 "src/rule_config.cpp", "src/storage_analyzer.cpp", "src/duplicate_detector.cpp",
                 "src/quarantine.cpp") | ForEach-Object {
     Join-Path $projectRoot $_

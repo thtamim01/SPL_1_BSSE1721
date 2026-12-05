@@ -13,7 +13,8 @@ and logical byte/decimal KB/MB totals. .git and quarantine data are excluded. Li
 entries are skipped. Inaccessible content or measurement failures produce
 issues and partial results instead of silently complete totals.
 
-Saved indexing, filename search and index comparison are implemented. Phase 3
+Saved index creation, refresh, comparison, filename search and extension search
+are available from the CLI and interactive menu. Phase 3
 adds extension rules, evaluation, dry-run preview, and Windows organization
 and undo. Phase 4.1 adds a read-only storage report with counts and bytes by
 extension and rankings for files and folders.
@@ -81,11 +82,9 @@ The fixture is uniquely created under TEMP; no personal files are modified.
 
 ## Verification boundaries
 
-Fresh Linux GCC 13.3.0 builds passed with -Werror. The runner reported 25 passed,
-0 failed, 0 skipped. The real executable passed the known fixture and invalid
-root. See docs/evidence/phase1-1.5-linux.txt.
-New PowerShell scripts and Windows-specific code have not run in this Linux
-workspace. Current Windows execution remains required.
+The Phase 1.5 Linux checkpoint is archived in `docs/evidence/phase1-1.5-linux.txt`.
+The current Windows index workflow and test evidence are recorded in the
+[Phase 4.6B guide](learnings/phase4-4.6b-interactive-index-management.md).
 
 Windows conservatively skips all reparse points, including cloud placeholders.
 The read-only scanner is not an atomic snapshot or protection against hostile
@@ -109,7 +108,14 @@ Tested locally, published on a branch, and integrated into main are distinct
 checkpoints.
 ## Saved index demo
 
-After building FolderFlow Guardian, run these commands in PowerShell from the project folder.
+In the interactive menu, use **11** to create an index, **12** to refresh it,
+**13** to compare it, and **14** to search by extension. Option **3** searches
+filenames in a saved index. Create and refresh require an existing destination
+parent outside the source folder. Creation refuses occupied paths. Refresh
+requires a valid FolderFlow V1 index and asks for an exact uppercase **YES**.
+
+After building FolderFlow Guardian, run the following in PowerShell from the
+project folder.
 
 ```powershell
 $demo = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("folderflow-demo-" + [guid]::NewGuid()))
@@ -120,10 +126,18 @@ $demoIndex = Join-Path $demo.FullName "index.txt"
 .\build\folderflow.exe --save-index "$($files.FullName)" "$demoIndex"
 .\build\folderflow.exe --load-index "$demoIndex"
 .\build\folderflow.exe --find-name "$demoIndex" "report"
+.\build\folderflow.exe --find-extension "$demoIndex" ".TXT"
 .\build\folderflow.exe --index-summary "$demoIndex"
 .\build\folderflow.exe --check-index "$($files.FullName)" "$demoIndex"
+
+Set-Content -Path (Join-Path $files.FullName "new.txt") -Value "A new entry"
+.\build\folderflow.exe --check-index "$($files.FullName)" "$demoIndex"
+'YES' | .\build\folderflow.exe --refresh-index "$($files.FullName)" "$demoIndex"
 ```
 
-The search should show `report.txt` and `Matches: 1`. The summary should
-show `Total files: 1`. The final command compares the folder with the
-saved index and should show `Changed: 0, Missing: 0`.
+Both searches show `report.txt` and `Matches: 1`. The first comparison reports
+one unchanged file. The next reports `new.txt` as added, and refresh writes the
+updated two-file index. Comparison uses size and modification time and stops
+without reporting changes if the scan is incomplete. Same-size edits with
+preserved modification times can escape detection, and V1 depends on the folder
+you supply. See the [Phase 4.6B guide](learnings/phase4-4.6b-interactive-index-management.md).

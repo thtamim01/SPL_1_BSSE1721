@@ -19,8 +19,8 @@ std::string trim(const std::string& text)
     return text.substr(first, text.find_last_not_of(" \t\r") - first + 1);
 }
 
-bool readPath(std::istream& input, std::ostream& output, const char* prompt,
-              bool directory, std::string& path, const std::string& defaultPath = {})
+bool readPathText(std::istream& input, std::ostream& output, const char* prompt,
+                  std::string& path, const std::string& defaultPath = {})
 {
     output << prompt << std::flush;
     if (!std::getline(input, path))
@@ -31,7 +31,14 @@ bool readPath(std::istream& input, std::ostream& output, const char* prompt,
         path = path.substr(1, path.size() - 2);
     else if (path.empty())
         path = defaultPath;
+    return true;
+}
 
+bool readPath(std::istream& input, std::ostream& output, const char* prompt,
+              bool directory, std::string& path, const std::string& defaultPath = {})
+{
+    if (!readPathText(input, output, prompt, path, defaultPath))
+        return false;
     std::error_code error;
     if (!path.empty() && path.find('\0') == std::string::npos)
     {
@@ -81,6 +88,10 @@ constexpr Option options[] = {
     {"8", "Quarantine a file", "--quarantine"},
     {"9", "List quarantined files", "--list-quarantine"},
     {"10", "Restore a quarantined file", "--restore-quarantine"},
+    {"11", "Create a saved index", "--save-index"},
+    {"12", "Refresh a saved index", "--refresh-index"},
+    {"13", "Compare saved index with current folder", "--check-index"},
+    {"14", "Search saved index by extension", "--find-extension"},
 };
 }
 
@@ -124,17 +135,18 @@ int runMenu(std::istream& input, std::ostream& output, const MenuCommand& execut
         const std::string number = selected->number;
         std::string path;
         std::string extra;
-        if (number == "3")
+        if (number == "3" || number == "14")
         {
             if (!readPath(input, output, "Saved index file: ", false, path))
                 continue;
-            output << "Part of the filename to find: " << std::flush;
+            const bool byExtension = number == "14";
+            output << (byExtension ? "File extension: " : "Part of the filename to find: ") << std::flush;
             if (!std::getline(input, extra))
                 continue;
             extra = trim(extra);
             if (extra.empty() || extra.find('\0') != std::string::npos)
             {
-                output << "Enter a filename or part of one.\n";
+                output << (byExtension ? "Enter a file extension.\n" : "Enter a filename or part of one.\n");
                 continue;
             }
         }
@@ -159,6 +171,19 @@ int runMenu(std::istream& input, std::ostream& output, const MenuCommand& execut
                 if (!std::getline(input, extra) || (extra = trim(extra)).empty())
                     continue;
             }
+            if (number == "11")
+            {
+                if (!readPathText(input, output, "New index path (outside the source folder): ", extra))
+                    continue;
+                if (extra.empty() || extra.find('\0') != std::string::npos)
+                {
+                    output << "Enter a new index path.\n";
+                    continue;
+                }
+            }
+            if ((number == "12" || number == "13") &&
+                !readPath(input, output, "Saved index file: ", false, extra))
+                continue;
             if ((number == "5" || number == "6") && !confirm(input, output, path))
                 continue;
         }
