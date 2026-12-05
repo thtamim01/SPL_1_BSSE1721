@@ -1,6 +1,7 @@
 #include "scanner.hpp"
 
-#include <algorithm>
+#include <array>
+#include <fstream>
 #include <limits>
 #include <utility>
 
@@ -16,6 +17,92 @@ namespace folderflow
 {
 namespace
 {
+std::uintmax_t measureFileSizeByReading(const fs::path& path, std::error_code& error)
+{
+    error.clear();
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+    {
+        error = std::make_error_code(std::errc::io_error);
+        return 0;
+    }
+
+    std::array<char, 64 * 1024> buffer;
+    std::uintmax_t totalBytes = 0;
+    while (true)
+    {
+        file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        const auto bytesRead = static_cast<std::uintmax_t>(file.gcount());
+        if (file.bad() || (file.fail() && !file.eof()))
+        {
+            error = std::make_error_code(std::errc::io_error);
+            return 0;
+        }
+        if (bytesRead > std::numeric_limits<std::uintmax_t>::max() - totalBytes)
+        {
+            error = std::make_error_code(std::errc::value_too_large);
+            return 0;
+        }
+
+        totalBytes += bytesRead;
+        // Include a short final block before returning the complete count.
+        if (file.eof())
+            return totalBytes;
+    }
+}
+
+void mergeEntries(std::vector<FileMetadata>& entries, std::vector<FileMetadata>& buffer,
+                  std::size_t begin, std::size_t middle, std::size_t end)
+{
+    std::size_t left = begin;
+    std::size_t right = middle;
+    std::size_t destination = begin;
+    while (left < middle && right < end)
+    {
+        // Take the left entry on equal paths to keep their original order.
+        if (entries[right].relativePath.generic_u8string() <
+            entries[left].relativePath.generic_u8string())
+        {
+            buffer[destination] = std::move(entries[right]);
+            ++right;
+        }
+        else
+        {
+            buffer[destination] = std::move(entries[left]);
+            ++left;
+        }
+        ++destination;
+    }
+
+    while (left < middle)
+    {
+        buffer[destination] = std::move(entries[left]);
+        ++left;
+        ++destination;
+    }
+    while (right < end)
+    {
+        buffer[destination] = std::move(entries[right]);
+        ++right;
+        ++destination;
+    }
+
+    for (std::size_t index = begin; index < end; ++index)
+        entries[index] = std::move(buffer[index]);
+}
+
+void mergeSortEntries(std::vector<FileMetadata>& entries, std::vector<FileMetadata>& buffer,
+                      std::size_t begin, std::size_t end)
+{
+    if (end - begin < 2)
+        return;
+
+    const std::size_t middle = begin + (end - begin) / 2;
+    mergeSortEntries(entries, buffer, begin, middle);
+    mergeSortEntries(entries, buffer, middle, end);
+    mergeEntries(entries, buffer, begin, middle, end);
+}
+
 bool isLinkOrReparsePoint(const fs::path& path, fs::file_status status,
                           std::error_code& error)
 {
@@ -41,12 +128,7 @@ bool isLinkOrReparsePoint(const fs::path& path, fs::file_status status,
 FileScanner::FileScanner(FileSizeReader sizeReader) : sizeReader_(std::move(sizeReader))
 {
     if (!sizeReader_)
-    {
-        sizeReader_ = [](const fs::path& path, std::error_code& error)
-        {
-            return fs::file_size(path, error);
-        };
-    }
+        sizeReader_ = measureFileSizeByReading;
 }
 
 ScanResult FileScanner::scan(const fs::path& selectedRoot) const
@@ -195,12 +277,12 @@ ScanResult FileScanner::scan(const fs::path& selectedRoot) const
         }
     }
 
-    // Filesystem iteration order is unspecified; sorting makes output stable.
-    std::sort(result.entries.begin(), result.entries.end(),
-              [](const FileMetadata& left, const FileMetadata& right)
-              {
-                  return left.relativePath.generic_u8string() < right.relativePath.generic_u8string();
-              });
+    // Filesystem iteration order is unspecified. Reuse one buffer for every merge.
+    if (result.entries.size() > 1)
+    {
+        std::vector<FileMetadata> buffer(result.entries.size());
+        mergeSortEntries(result.entries, buffer, 0, result.entries.size());
+    }
     return result;
 }
 }

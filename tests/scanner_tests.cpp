@@ -11,7 +11,13 @@
 #include <string>
 #include <vector>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <sys/stat.h>
 #endif
 
@@ -442,6 +448,131 @@ int main()
         check(runApplication(input, output) == 0 &&
               output.str().find("Total Size: 2 bytes") != std::string::npos,
               "Blank interactive input lost existing default behavior.");
+    });
+
+    suite.run("4.6A default reader measures a single byte and known text", []
+    {
+        TempDirectory fixture;
+        writeBytes(fixture.path / "single.bin", 1);
+        const auto single = FileScanner{}.scan(fixture.path);
+        check(single.complete() && single.entries.size() == 1 && single.totalBytes == 1 &&
+              single.entries.front().relativePath == "single.bin" &&
+              single.entries.front().sizeBytes == 1, "Single-entry scan is incorrect.");
+
+        std::ofstream text(fixture.path / "notes.txt", std::ios::binary);
+        text << "one\r\ntwo\n";
+        text.close();
+        check(text.good(), "Could not write known text.");
+        const auto both = FileScanner{}.scan(fixture.path);
+        check(both.complete() && both.totalBytes == 10 &&
+              entry(both, "notes.txt").sizeBytes == 9, "Text line endings changed the count.");
+    });
+    suite.run("4.6A default reader counts binary zero and 0xff bytes", []
+    {
+        TempDirectory fixture;
+        const char bytes[] = "\x00\xFF\r\n\x1A\x00";
+        const auto length = sizeof(bytes) - 1;
+        std::ofstream binary(fixture.path / "binary.dat", std::ios::binary);
+        binary.write(bytes, length);
+        binary.close();
+        check(binary.good(), "Could not write binary fixture.");
+
+        const auto result = FileScanner{}.scan(fixture.path);
+        check(result.complete() && result.totalBytes == length &&
+              entry(result, "binary.dat").sizeBytes == length, "Binary file size is incorrect.");
+    });
+    suite.run("4.6A default reader handles block boundaries and repeated reads", []
+    {
+        TempDirectory fixture;
+        constexpr std::size_t blockSize = 64 * 1024;
+        struct Sample
+        {
+            const char* name;
+            std::size_t bytes;
+        };
+        const Sample samples[] = {
+            {"below.bin", blockSize - 1},
+            {"exact.bin", blockSize},
+            {"above.bin", blockSize + 1},
+            {"several.bin", 3 * blockSize + 17},
+        };
+        std::uintmax_t expectedTotal = 0;
+        for (const auto& sample : samples)
+        {
+            writeBytes(fixture.path / sample.name, sample.bytes);
+            expectedTotal += sample.bytes;
+        }
+
+        const auto result = FileScanner{}.scan(fixture.path);
+        check(result.complete() && result.files == 4 && result.totalBytes == expectedTotal,
+              "The block boundary fixture gave an incomplete or incorrect total.");
+        for (const auto& sample : samples)
+            check(entry(result, sample.name).sizeBytes == sample.bytes,
+                  std::string("Wrong byte count for ") + sample.name);
+    });
+    suite.run("4.6A unreadable file stays unknown while its sibling is counted", []
+    {
+        TempDirectory fixture;
+        const auto unreadable = fixture.path / "unreadable.bin";
+        writeBytes(unreadable, 7);
+        writeBytes(fixture.path / "readable.bin", 3);
+#ifdef _WIN32
+        // Keep the file visible to directory traversal but deny another open for reading.
+        const HANDLE handle = CreateFileW(unreadable.c_str(), GENERIC_READ, 0, nullptr,
+                                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE)
+            throw SkipTest("Could not open the disposable fixture exclusively.");
+        struct ExclusiveFile
+        {
+            HANDLE handle;
+            ~ExclusiveFile() { CloseHandle(handle); }
+        } fileLock{handle};
+#else
+        PermissionRestore restore{unreadable, fs::status(unreadable).permissions()};
+        std::error_code error;
+        fs::permissions(unreadable, fs::perms::none, fs::perm_options::replace, error);
+        if (error)
+            throw SkipTest("Could not remove read permission from the disposable fixture.");
+#endif
+        if (std::ifstream(unreadable, std::ios::binary))
+            throw SkipTest("The test process can still open the unreadable fixture.");
+
+        const auto result = FileScanner{}.scan(fixture.path);
+        check(result.rootValid && !result.complete() && result.files == 2 &&
+              result.totalBytes == 3 && hasIssue(result, "read file size") &&
+              !entry(result, "unreadable.bin").sizeBytes &&
+              entry(result, "readable.bin").sizeBytes == 3,
+              "The read failure was lost or changed the measured total.");
+    });
+    suite.run("4.6A merge sort keeps nested paths and all their metadata together", []
+    {
+        TempDirectory fixture;
+        writeBytes(fixture.path / "nested/deep/leaf.bin", 25);
+        writeBytes(fixture.path / "nested/top", 4);
+        writeBytes(fixture.path / "archive/first.Log", 11);
+        writeBytes(fixture.path / "Zeta.TXT", 6);
+
+        const std::vector<FileMetadata> expected = {
+            {"Zeta.TXT", EntryKind::RegularFile, ".TXT", 6, {}},
+            {"archive", EntryKind::Directory, {}, {}, {}},
+            {"archive/first.Log", EntryKind::RegularFile, ".Log", 11, {}},
+            {"nested", EntryKind::Directory, {}, {}, {}},
+            {"nested/deep", EntryKind::Directory, {}, {}, {}},
+            {"nested/deep/leaf.bin", EntryKind::RegularFile, ".bin", 25, {}},
+            {"nested/top", EntryKind::RegularFile, {}, 4, {}},
+        };
+        const auto result = FileScanner{}.scan(fixture.path);
+        check(result.complete() && result.entries.size() == expected.size(),
+              "Nested scan lost entries.");
+        for (std::size_t i = 0; i < expected.size(); ++i)
+        {
+            const auto& record = result.entries[i];
+            const auto& wanted = expected[i];
+            check(record.relativePath == wanted.relativePath && record.kind == wanted.kind &&
+                  record.extension == wanted.extension && record.sizeBytes == wanted.sizeBytes &&
+                  record.modifiedTime == fs::last_write_time(fixture.path / wanted.relativePath),
+                  "Order or metadata changed for " + wanted.relativePath.generic_u8string());
+        }
     });
 
     std::cout << "\nRESULT: " << suite.passed << " passed, " << suite.failed

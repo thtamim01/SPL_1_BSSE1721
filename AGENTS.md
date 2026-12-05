@@ -22,6 +22,16 @@ Windows with PowerShell and MSYS2 GCC/G++ is the primary development setup.
   facilities such as `std::filesystem`. Avoid unnecessary third-party libraries
   and frameworks.
 
+## Academic implementation
+
+- Implement academically significant algorithms explicitly when a high-level
+  call would hide the steps the student needs to explain. Use standard
+  containers, basic file I/O, path utilities and necessary operating-system
+  interfaces. Justify library calls that perform a core operation.
+- Keep algorithm steps in small, readable functions with descriptive names.
+  Explain the inputs, outputs, invariants, complexity and failure behavior.
+  Prefer a feature the student can demonstrate and defend over broader scope.
+
 ## Architecture and compatibility
 
 - Keep `src/main.cpp` thin. `runCli` in `src/cli_dispatcher.cpp` routes both
