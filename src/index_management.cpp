@@ -1,6 +1,7 @@
 #include "index_management.hpp"
 
 #include "file_index.hpp"
+#include "protected_paths.hpp"
 #include "scanner.hpp"
 
 #include <istream>
@@ -22,36 +23,6 @@ namespace folderflow
 {
 namespace
 {
-bool safeComponent(const fs::path& component)
-{
-    const auto& name = component.native();
-    if (name.empty() || component == "." || component == ".." ||
-        name.find(fs::path::value_type{}) != fs::path::string_type::npos)
-        return false;
-#ifdef _WIN32
-    if (name.back() == L'.' || name.back() == L' ' ||
-        name.find_first_of(L"<>:\"/\\|?*") != std::wstring::npos)
-        return false;
-    for (const auto character : name)
-        if (character < 32)
-            return false;
-
-    // Windows reserves device names even when followed by an extension.
-    auto stem = name.substr(0, name.find(L'.'));
-    while (!stem.empty() && stem.back() == L' ')
-        stem.pop_back();
-    for (auto& character : stem)
-        if (character >= L'a' && character <= L'z')
-            character -= L'a' - L'A';
-    if (stem == L"CON" || stem == L"PRN" || stem == L"AUX" || stem == L"NUL" ||
-        stem == L"CONIN$" || stem == L"CONOUT$")
-        return false;
-    if (stem.size() == 4 && (stem.compare(0, 3, L"COM") == 0 || stem.compare(0, 3, L"LPT") == 0))
-        return std::wstring(L"123456789\u00b9\u00b2\u00b3").find(stem.back()) == std::wstring::npos;
-#endif
-    return true;
-}
-
 bool isPlainPath(const fs::path& path, bool directory)
 {
     std::error_code error;
@@ -94,7 +65,7 @@ bool resolvePlainDirectory(fs::path supplied, fs::path& resolved)
                 resolved = resolved.parent_path();
             continue;
         }
-        if (!safeComponent(component))
+        if (!isOrdinaryPathComponent(component))
             return false;
         resolved /= component;
         if (!isPlainPath(resolved, true))
@@ -249,10 +220,16 @@ int writeSavedIndex(const fs::path& folder, const fs::path& indexPath, bool refr
     fs::path parent;
     const auto name = indexPath.filename();
     const auto suppliedParent = indexPath.has_parent_path() ? indexPath.parent_path() : fs::path(".");
-    if (!safeComponent(name) || (indexPath.has_root_path() && !indexPath.is_absolute()) ||
+    if (!isOrdinaryPathComponent(name) || (indexPath.has_root_path() && !indexPath.is_absolute()) ||
         !resolvePlainDirectory(suppliedParent, parent))
     {
         errors << "Choose a valid index filename with an existing, unlinked parent directory.\n";
+        return 1;
+    }
+    std::error_code locationError;
+    if (isProtectedName(name) || isProtectedLocation(parent, locationError) || locationError)
+    {
+        errors << "The index destination must be outside protected data.\n";
         return 1;
     }
     if (!outsideFolder(parent, source))

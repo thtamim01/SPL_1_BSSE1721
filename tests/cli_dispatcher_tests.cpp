@@ -5,6 +5,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <streambuf>
@@ -18,11 +19,14 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <aclapi.h>
 #endif
 
 namespace
 {
 namespace fs = std::filesystem;
+
+struct SkipTest : std::runtime_error { using std::runtime_error::runtime_error; };
 
 class Fixture
 {
@@ -125,6 +129,79 @@ bool hasTemporaryIndex(const fs::path& directory)
 }
 
 #ifdef _WIN32
+struct OrganizationFixture
+{
+    Fixture fixture;
+    const fs::path folder = fixture.root / "files";
+    const fs::path rules = fixture.root / "rules.txt";
+    const fs::path history = folder / ".folderflow-undo";
+    const fs::path active = history / "moves.log";
+
+    OrganizationFixture()
+    {
+        fs::create_directory(folder);
+        writeFile(rules, ".txt=Documents\n.log=Logs\n");
+    }
+
+    Result organize() const { return run({"--organize", folder.u8string(), rules.u8string()}); }
+    Result undo() const { return run({"--undo", folder.u8string()}); }
+};
+
+// Deny adding names to this disposable directory without changing its children's ACLs.
+class ArchivePermissionBlock
+{
+public:
+    explicit ArchivePermissionBlock(const fs::path& directory) : name_(directory.native())
+    {
+        PSECURITY_DESCRIPTOR descriptor = nullptr;
+        if (GetNamedSecurityInfoW(name_.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                                  nullptr, nullptr, &original_, nullptr, &descriptor) != ERROR_SUCCESS)
+            throw SkipTest("Cannot read the disposable directory ACL");
+        security_.reset(descriptor);
+
+        alignas(DWORD) unsigned char sid[SECURITY_MAX_SID_SIZE];
+        DWORD sidBytes = sizeof(sid);
+        if (!CreateWellKnownSid(WinWorldSid, nullptr, sid, &sidBytes))
+            throw SkipTest("Cannot initialize the disposable ACL fixture");
+        EXPLICIT_ACCESSW deny{};
+        deny.grfAccessPermissions = FILE_ADD_FILE;
+        deny.grfAccessMode = DENY_ACCESS;
+        deny.grfInheritance = NO_INHERITANCE;
+        BuildTrusteeWithSidW(&deny.Trustee, sid);
+        PACL denied = nullptr;
+        if (SetEntriesInAclW(1, &deny, original_, &denied) != ERROR_SUCCESS)
+            throw SkipTest("Cannot construct a disposable deny ACL");
+        const std::unique_ptr<void, decltype(&LocalFree)> cleanup(denied, LocalFree);
+        if (setAcl(denied) != ERROR_SUCCESS)
+            throw SkipTest("Cannot apply a deny ACL to the disposable undo directory");
+        active_ = true;
+    }
+
+    ~ArchivePermissionBlock()
+    {
+        if (active_)
+            setAcl(original_);
+    }
+
+    void restore()
+    {
+        check(setAcl(original_) == ERROR_SUCCESS, "Could not restore the disposable directory ACL");
+        active_ = false;
+    }
+
+private:
+    DWORD setAcl(PACL acl)
+    {
+        return SetNamedSecurityInfoW(name_.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                                     nullptr, nullptr, acl, nullptr);
+    }
+
+    std::wstring name_;
+    PACL original_ = nullptr;
+    std::unique_ptr<void, decltype(&LocalFree)> security_{nullptr, LocalFree};
+    bool active_ = false;
+};
+
 class ReadLock
 {
 public:
@@ -156,6 +233,7 @@ int main()
 {
     int passed = 0;
     int failed = 0;
+    int skipped = 0;
     const auto test = [&](const char* name, auto body)
     {
         try
@@ -163,6 +241,11 @@ int main()
             body();
             ++passed;
             std::cout << "PASS " << name << '\n';
+        }
+        catch (const SkipTest& error)
+        {
+            ++skipped;
+            std::cout << "SKIP " << name << ": " << error.what() << '\n';
         }
         catch (const std::exception& error)
         {
@@ -488,6 +571,278 @@ int main()
         check(fs::is_regular_file(report) && !fs::exists(target), "Unexpected file locations");
     });
 
-    std::cout << "CLI RESULT: " << passed << " passed, " << failed << " failed\n";
+    test("root and nested undo data stay out of scans, indexes, analysis and duplicates", []
+    {
+        IndexFixture fixture;
+        const auto rootUndo = fixture.folder / ".folderflow-undo";
+#ifdef _WIN32
+        const auto nestedUndo = fixture.folder / "nested" / ".FOLDERFLOW-UNDO";
+#else
+        const auto nestedUndo = fixture.folder / "nested" / ".folderflow-undo";
+#endif
+        fs::create_directory(rootUndo);
+        fs::create_directories(nestedUndo / "deep");
+        writeFile(rootUndo / "moves.log", "same");
+        writeFile(nestedUndo / "deep" / "history.txt", "same");
+        writeFile(fixture.folder / "ordinary.txt", "same");
+        const auto folder = fixture.folder.u8string();
+        expectOutput(run({"--scan", folder}), "Total Files: 1");
+        expectOutput(run({"--analyze-storage", folder}), "Measured storage: 4 bytes");
+        expectOutput(run({"--save-index", folder, fixture.index.u8string()}), "Saved 1 file(s).");
+        expectOutput(run({"--find-duplicates", folder}), "Confirmed groups: 0");
+        for (const auto& path : {rootUndo, nestedUndo, nestedUndo / "deep"})
+            check(run({"--scan", path.u8string()}).status == 1, "Protected scan root was accepted");
+        check(run({"--quarantine", folder, ".folderflow-undo/moves.log"}, "YES\n").status == 1 &&
+              run({"--quarantine", (nestedUndo / "deep").u8string(), "history.txt"}, "YES\n").status == 1 &&
+              fs::exists(rootUndo / "moves.log") && fs::exists(nestedUndo / "deep" / "history.txt"),
+              "Quarantine accepted protected journal data");
+        const auto other = fixture.fixture.root / "other";
+        fs::create_directory(other);
+        check(run({"--save-index", other.u8string(), (rootUndo / "new.index").u8string()}).status == 1,
+              "An index was written inside protected data");
+    });
+#ifdef _WIN32
+    test("two organization and undo cycles archive independent journals", []
+    {
+        OrganizationFixture fixture;
+        const auto original = fixture.folder / "first.txt";
+        writeFile(original, "first bytes");
+        expectOutput(fixture.organize(), "An active recovery journal is available");
+        expectOutput(fixture.undo(), "Archived completed journal: moves-1.log");
+        const auto first = readFile(fixture.history / "moves-1.log");
+        check(!fs::exists(fixture.active) && readFile(original) == "first bytes",
+              "First undo did not finish");
+        expectOutput(fixture.undo(), "Nothing to undo");
+        writeFile(fixture.folder / "second.txt", "second bytes");
+        expectOutput(fixture.organize(), "Organization moved 2 file(s).");
+        expectOutput(fixture.undo(), "Archived completed journal: moves-2.log");
+        check(!fs::exists(fixture.active) && readFile(fixture.history / "moves-1.log") == first &&
+              readFile(original) == "first bytes" && readFile(fixture.folder / "second.txt") == "second bytes",
+              "Second cycle changed first-cycle recovery history or contents");
+        expectOutput(fixture.undo(), "Nothing to undo");
+    });
+    test("legacy V1 journals can be recovered and already-completed journals can be archived", []
+    {
+        for (bool completed : {false, true})
+        {
+            OrganizationFixture fixture;
+            fs::create_directory(fixture.history);
+            fs::create_directory(fixture.folder / "Documents");
+            const auto original = fixture.folder / "file.txt";
+            const auto moved = fixture.folder / "Documents" / "file.txt";
+            writeFile(completed ? original : moved, "legacy bytes");
+            if (completed)
+                check(fs::remove(fixture.folder / "Documents"), "Could not stage completed legacy cleanup");
+            std::string records = "FOLDERFLOW_MOVE_JOURNAL_V1\nCREATED \"Documents\"\n"
+                                  "PENDING \"file.txt\" \"Documents/file.txt\"\nMOVED\n";
+            if (completed)
+                records += "UNDONE\nCLEANUP\n";
+            writeFile(fixture.active, records.c_str());
+            const auto result = fixture.undo();
+            expectOutput(result, "Archived completed journal: moves-1.log");
+            check((result.output.find("RESTORED:") != std::string::npos) != completed &&
+                  readFile(original) == "legacy bytes" && !fs::exists(moved) && !fs::exists(fixture.active),
+                  "Legacy V1 state was replayed or finalized incorrectly");
+            if (completed)
+                check(readFile(fixture.history / "moves-1.log") == records, "Completed legacy bytes changed");
+        }
+    });
+    test("undo restores three moves in strict reverse order", []
+    {
+        OrganizationFixture fixture;
+        for (const char* name : {"a.txt", "b.txt", "c.txt"})
+            writeFile(fixture.folder / name, name);
+        expectOutput(fixture.organize(), "Organization moved 3 file(s).");
+        expectOutput(fixture.undo(), "RESTORED: Documents/c.txt -> c.txt\n"
+                                     "RESTORED: Documents/b.txt -> b.txt\n"
+                                     "RESTORED: Documents/a.txt -> a.txt\n");
+        for (const char* name : {"a.txt", "b.txt", "c.txt"})
+            check(readFile(fixture.folder / name) == name, "Restored bytes differ");
+    });
+    test("active recovery blocks organization and an undo conflict preserves partial progress", []
+    {
+        OrganizationFixture fixture;
+        const auto first = fixture.folder / "a.txt";
+        const auto last = fixture.folder / "z.txt";
+        writeFile(first, "original a");
+        writeFile(last, "original z");
+        expectOutput(fixture.organize(), "Organization moved 2 file(s).");
+        const auto before = readFile(fixture.active);
+        check(fixture.organize().status == 2 && readFile(fixture.active) == before,
+              "An active session was replaced");
+        writeFile(first, "keep the conflict");
+        const auto blocked = fixture.undo();
+        check(blocked.status == 2 && blocked.errors.find("Undo blocked") != std::string::npos &&
+              readFile(first) == "keep the conflict" && readFile(last) == "original z" &&
+              readFile(fixture.folder / "Documents" / "a.txt") == "original a" &&
+              readFile(fixture.active) == before + "UNDONE\n",
+              "Undo overwrote a conflict or lost partial progress");
+        fs::rename(first, fixture.fixture.root / "conflict.txt");
+        expectOutput(fixture.undo(), "RESTORED: Documents/a.txt -> a.txt");
+        check(readFile(first) == "original a" && readFile(fixture.fixture.root / "conflict.txt") == "keep the conflict",
+              "Retry did not resume at the outstanding move");
+    });
+    test("a missing moved file is ambiguous and is never marked undone", []
+    {
+        OrganizationFixture fixture;
+        const auto original = fixture.folder / "a.txt";
+        writeFile(original, "a");
+        expectOutput(fixture.organize(), "Organization moved 1 file(s).");
+        fs::rename(fixture.folder / "Documents" / "a.txt", fixture.fixture.root / "moved-by-user.txt");
+        writeFile(original, "different file");
+        const auto before = readFile(fixture.active);
+        check(fixture.undo().status == 2 && readFile(fixture.active) == before &&
+              readFile(original) == "different file" && !fs::exists(fixture.history / "moves-1.log"),
+              "A missing destination was mistaken for a durable restore");
+    });
+    test("malformed and incomplete legacy journals are retained", []
+    {
+        for (const char* records : {"INVALID\n", "FOLDERFLOW_MOVE_JOURNAL_V1\nCREATED \"..\"\n",
+                                    "FOLDERFLOW_MOVE_JOURNAL_V1\nPENDING \"x.txt\" \"Documents/x.txt\"\n",
+                                    "FOLDERFLOW_MOVE_JOURNAL_V1\nPENDING \"x.txt\" \"Documents/x.txt\"\nMOVED",
+                                    "FOLDERFLOW_MOVE_JOURNAL_V1\nPENDING \"x.txt\" \"Documents/x.txt\"\nMOVED\n"
+                                    "PENDING \"x.txt\" \"Documents/x.txt\"\nMOVED\n"})
+        {
+            OrganizationFixture fixture;
+            fs::create_directory(fixture.history);
+            writeFile(fixture.active, records);
+            check(fixture.undo().status == 2 && fixture.organize().status == 2 &&
+                  readFile(fixture.active) == records && !fs::exists(fixture.history / "moves-1.log"),
+                  "A damaged log was changed or archived");
+        }
+    });
+    test("cleanup refuses an unpaired folder creation record", []
+    {
+        for (const char* records : {
+                 "FOLDERFLOW_MOVE_JOURNAL_V1\nCREATED \"PreExisting\"\n",
+                 "FOLDERFLOW_MOVE_JOURNAL_V1\nCREATED \"PreExisting\"\n"
+                 "PENDING \"a.txt\" \"Documents/a.txt\"\nMOVED\n"})
+        {
+            OrganizationFixture fixture;
+            fs::create_directory(fixture.history);
+            const auto preExisting = fixture.folder / "PreExisting";
+            const auto moved = fixture.folder / "Documents" / "a.txt";
+            fs::create_directory(preExisting);
+            fs::create_directory(moved.parent_path());
+            writeFile(moved, "keep moved bytes");
+            writeFile(fixture.active, records);
+            check(fixture.undo().status == 2 && fs::is_directory(preExisting) &&
+                  readFile(moved) == "keep moved bytes" && readFile(fixture.active) == records &&
+                  !fs::exists(fixture.history / "moves-1.log"), "Unpaired creation allowed cleanup or replay");
+        }
+    });
+    test("a failed move is archived only when its original file remains", []
+    {
+        OrganizationFixture fixture;
+        fs::create_directory(fixture.history);
+        const auto original = fixture.folder / "a.txt";
+        const auto destination = fixture.folder / "Documents" / "a.txt";
+        fs::create_directory(destination.parent_path());
+        writeFile(destination, "keep the destination");
+        const char* records = "FOLDERFLOW_MOVE_JOURNAL_V1\n"
+                              "PENDING \"a.txt\" \"Documents/a.txt\"\nFAILED\n";
+        writeFile(fixture.active, records);
+        check(fixture.undo().status == 2 && readFile(fixture.active) == records &&
+              readFile(destination) == "keep the destination" && !fs::exists(fixture.history / "moves-1.log"),
+              "An ambiguous failed move was archived");
+        writeFile(original, "keep the source");
+        expectOutput(fixture.undo(), "Archived completed journal: moves-1.log");
+        check(readFile(original) == "keep the source" && readFile(destination) == "keep the destination" &&
+              readFile(fixture.history / "moves-1.log") == records && !fs::exists(fixture.active),
+              "A consistent failed move was replayed or lost");
+    });
+    test("archive collisions preserve earlier history", []
+    {
+        OrganizationFixture fixture;
+        fs::create_directory(fixture.history);
+        writeFile(fixture.history / "moves-1.log", "earlier history");
+        writeFile(fixture.folder / "a.txt", "a");
+        expectOutput(fixture.organize(), "Organization moved 1 file(s).");
+        expectOutput(fixture.undo(), "Archived completed journal: moves-2.log");
+        check(readFile(fixture.history / "moves-1.log") == "earlier history", "Existing archive was overwritten");
+    });
+    test("failed archival retains the finished session and can be retried", []
+    {
+        OrganizationFixture fixture;
+        const auto original = fixture.folder / "a.txt";
+        writeFile(original, "restored content");
+        expectOutput(fixture.organize(), "Organization moved 1 file(s).");
+        ArchivePermissionBlock permission(fixture.history);
+        const auto result = fixture.undo();
+        check(result.status == 2 && result.errors.find("Could not archive") != std::string::npos &&
+              readFile(original) == "restored content" && fs::exists(fixture.active) &&
+              !fs::exists(fixture.history / "moves-1.log"),
+              "Failed archival did not leave the completed journal active");
+        const auto finished = readFile(fixture.active);
+        check(fixture.organize().status == 2 && readFile(fixture.active) == finished,
+              "Archive failure did not block a new organization");
+        permission.restore();
+        const auto retried = fixture.undo();
+        expectOutput(retried, "Archived completed journal: moves-1.log");
+        check(retried.output.find("RESTORED:") == std::string::npos &&
+              readFile(fixture.history / "moves-1.log") == finished && !fs::exists(fixture.active),
+              "Archive retry replayed a completed move");
+    });
+    test("unexpected files and folders in the undo area are preserved", []
+    {
+        OrganizationFixture fixture;
+        fs::create_directories(fixture.history / "user-folder");
+        writeFile(fixture.history / "user-folder" / "keep.txt", "keep");
+        writeFile(fixture.history / "user-file.txt", "preserve");
+        check(fixture.undo().status == 2 && fixture.organize().status == 2 &&
+              readFile(fixture.history / "user-folder" / "keep.txt") == "keep" &&
+              readFile(fixture.history / "user-file.txt") == "preserve",
+              "Unexpected journal area contents were silently altered");
+    });
+    test("cleanup preserves nonempty created folders and all pre-existing folders", []
+    {
+        OrganizationFixture fixture;
+        fs::create_directory(fixture.folder / "Logs");
+        writeFile(fixture.folder / "a.txt", "a");
+        writeFile(fixture.folder / "b.log", "b");
+        expectOutput(fixture.organize(), "Organization moved 2 file(s).");
+        writeFile(fixture.folder / "Documents" / "unrelated.bin", "keep");
+        expectOutput(fixture.undo(), "KEPT FOLDER: Documents");
+        check(fs::is_directory(fixture.folder / "Logs") && fs::is_empty(fixture.folder / "Logs") &&
+              readFile(fixture.folder / "Documents" / "unrelated.bin") == "keep",
+              "Cleanup removed a pre-existing folder or unrelated content");
+    });
+    test("Windows rejects a linked active journal without following it", []
+    {
+        OrganizationFixture fixture;
+        fs::create_directory(fixture.history);
+        const auto other = fixture.fixture.root / "elsewhere.log";
+        writeFile(other, "FOLDERFLOW_MOVE_JOURNAL_V1\n");
+        if (!CreateSymbolicLinkW(fixture.active.c_str(), other.c_str(), 2))
+            throw SkipTest("Windows could not create the disposable file symlink");
+        check(fixture.undo().status == 2 && fixture.organize().status == 2 &&
+              readFile(other) == "FOLDERFLOW_MOVE_JOURNAL_V1\n", "A linked active journal was followed");
+    });
+    test("Windows refuses a short-name alias of the undo directory", []
+    {
+        OrganizationFixture fixture;
+        fs::create_directory(fixture.history);
+        writeFile(fixture.active, "FOLDERFLOW_MOVE_JOURNAL_V1\n");
+        const DWORD capacity = GetShortPathNameW(fixture.history.c_str(), nullptr, 0);
+        if (!capacity)
+            throw SkipTest("Windows short-path lookup is unavailable");
+        std::wstring alias(capacity, L'\0');
+        const DWORD length = GetShortPathNameW(fixture.history.c_str(), alias.data(), capacity);
+        if (!length || length >= capacity)
+            throw SkipTest("Windows short-path lookup is unavailable");
+        alias.resize(length);
+        const fs::path shortPath(alias);
+        if (CompareStringOrdinal(shortPath.filename().c_str(), -1, fixture.history.filename().c_str(), -1, TRUE) ==
+            CSTR_EQUAL)
+            throw SkipTest("The disposable volume does not provide an alternate 8.3 name");
+        check(run({"--scan", shortPath.u8string()}).status == 1 &&
+              run({"--quarantine", fixture.folder.u8string(),
+                   (shortPath.filename() / "moves.log").u8string()}, "YES\n").status == 1 &&
+              fs::exists(fixture.active), "An 8.3 alias exposed a recovery journal");
+    });
+#endif
+
+    std::cout << "CLI RESULT: " << passed << " passed, " << failed << " failed, "
+              << skipped << " skipped\n";
     return failed == 0 ? 0 : 1;
 }

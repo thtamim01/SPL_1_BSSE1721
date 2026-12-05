@@ -79,3 +79,22 @@
   temporary output in disposable copies.
 - Local implementation and verification on `phase4/4.6b-interactive-index-management`.
   See the [Phase 4.6B guide](../learnings/phase4-4.6b-interactive-index-management.md).
+
+## 5 December 2026 — Phase 4.6C repeatable organization and safe undo
+
+- Started from published Phase 4.6B commit `3112547cca948253823fd270bcb514a2c3185921`.
+- Separated the active V1 journal from completed archives. Undo still restores
+  moves in reverse order, preserves conflicts and incomplete records, and
+  finalizes completed journals without replacing earlier history.
+- The pre-commit audit added validation for unpaired folder creation records
+  and for failed moves whose original file is missing or unsafe. These cases
+  now keep the active journal for inspection.
+- Shared the protected-path checks across scanning, organization, quarantine,
+  and index destinations. Root and nested undo data are excluded from scans.
+- Windows MSYS2 GCC 16.1.0 built the application and ran all seven suites in a
+  disposable checkout. Effective result was 114 passed, 0 failed, and 9 skipped.
+  The duplicate runner's symlink skip is counted once, as a skip.
+- The real executable completed two cycles, kept both archives, and refused a
+  junction in place of the journal directory. Verified locally on
+  `phase4/4.6c-repeatable-organization-and-undo`.
+  See the [Phase 4.6C guide](../learnings/phase4-4.6c-repeatable-organization-and-undo.md).

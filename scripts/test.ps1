@@ -6,6 +6,7 @@ $executable = Join-Path (Join-Path $projectRoot "build") "scanner_tests.exe"
 $sources = @(
     (Join-Path $projectRoot "tests/scanner_tests.cpp"),
     (Join-Path $projectRoot "src/scanner.cpp"),
+    (Join-Path $projectRoot "src/protected_paths.cpp"),
     (Join-Path $projectRoot "src/application.cpp"),
     (Join-Path $projectRoot "src/file_index.cpp"),
     (Join-Path $projectRoot "src/storage_analyzer.cpp")
@@ -49,8 +50,8 @@ try {
 $cliExecutable = Join-Path (Join-Path $projectRoot "build") "cli_dispatcher_tests.exe"
 $cliSources = @("tests/cli_dispatcher_tests.cpp", "src/cli_dispatcher.cpp", "src/menu.cpp",
                 "src/application.cpp", "src/scanner.cpp", "src/file_index.cpp", "src/index_management.cpp",
-                "src/rule_config.cpp", "src/storage_analyzer.cpp", "src/duplicate_detector.cpp",
-                "src/quarantine.cpp") | ForEach-Object {
+                "src/rule_config.cpp", "src/organization.cpp", "src/storage_analyzer.cpp",
+                "src/duplicate_detector.cpp", "src/quarantine.cpp", "src/protected_paths.cpp") | ForEach-Object {
     Join-Path $projectRoot $_
 }
 & $Compiler -std=c++17 -Wall -Wextra -Wpedantic @cliSources -o $cliExecutable
@@ -60,7 +61,7 @@ if ($LASTEXITCODE -ne 0) { throw "CLI dispatcher tests failed." }
 
 $duplicateExecutable = Join-Path (Join-Path $projectRoot "build") "duplicate_detector_tests.exe"
 $duplicateSources = @("tests/duplicate_detector_tests.cpp", "src/duplicate_detector.cpp",
-                      "src/scanner.cpp") | ForEach-Object { Join-Path $projectRoot $_ }
+                      "src/scanner.cpp", "src/protected_paths.cpp") | ForEach-Object { Join-Path $projectRoot $_ }
 & $Compiler -std=c++17 -Wall -Wextra -Wpedantic @duplicateSources -o $duplicateExecutable
 if ($LASTEXITCODE -ne 0) { throw "Duplicate detector test build failed." }
 & $duplicateExecutable
@@ -68,7 +69,7 @@ if ($LASTEXITCODE -ne 0) { throw "Duplicate detector tests failed." }
 
 $quarantineExecutable = Join-Path (Join-Path $projectRoot "build") "quarantine_tests.exe"
 $quarantineSources = @("tests/quarantine_tests.cpp", "src/quarantine.cpp",
-                       "src/scanner.cpp") | ForEach-Object { Join-Path $projectRoot $_ }
+                       "src/scanner.cpp", "src/protected_paths.cpp") | ForEach-Object { Join-Path $projectRoot $_ }
 & $Compiler -std=c++17 -Wall -Wextra -Wpedantic @quarantineSources -o $quarantineExecutable
 if ($LASTEXITCODE -ne 0) { throw "Quarantine test build failed." }
 & $quarantineExecutable

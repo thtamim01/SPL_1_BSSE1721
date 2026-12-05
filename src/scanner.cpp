@@ -1,4 +1,5 @@
 #include "scanner.hpp"
+#include "protected_paths.hpp"
 
 #include <array>
 #include <fstream>
@@ -156,13 +157,10 @@ ScanResult FileScanner::scan(const fs::path& selectedRoot) const
     {
         result.root = result.root.parent_path();
     }
-    for (const auto& component : result.root)
+    if (hasProtectedComponent(result.root))
     {
-        if (component == ".git" || component == ".folderflow-quarantine")
-        {
-            report(".", "root", "Internal .git and quarantine directories are excluded.");
-            return result;
-        }
+        report(".", "root", "Internal Git, quarantine and undo directories are excluded.");
+        return result;
     }
     const auto rootStatus = fs::symlink_status(result.root, error);
     if (error || !fs::exists(rootStatus))
@@ -171,10 +169,17 @@ ScanResult FileScanner::scan(const fs::path& selectedRoot) const
         return result;
     }
     const bool rootIsLink = isLinkOrReparsePoint(result.root, rootStatus, error);
-    if (error || rootIsLink || !fs::is_directory(rootStatus) || result.root.filename() == ".git")
+    if (error || rootIsLink || !fs::is_directory(rootStatus))
     {
         report(".", "root", error ? error.message() :
-               "Select an ordinary directory outside .git; link/reparse roots are not scanned.");
+               "Select an ordinary directory; link/reparse roots are not scanned.");
+        return result;
+    }
+    const bool protectedRoot = isProtectedLocation(result.root, error);
+    if (error || protectedRoot)
+    {
+        report(".", "root", error ? "Cannot verify the selected directory: " + error.message() :
+               "The selected directory resolves inside protected data.");
         return result;
     }
     result.rootValid = true;
@@ -198,7 +203,7 @@ ScanResult FileScanner::scan(const fs::path& selectedRoot) const
         auto visit = [&](const fs::path& path)
         {
             const auto relative = path.lexically_relative(result.root);
-            if (path.filename() == ".git" || path.filename() == ".folderflow-quarantine")
+            if (isProtectedName(path.filename()))
             {
                 ++result.excludedEntries;
                 return;

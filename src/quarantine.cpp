@@ -1,4 +1,5 @@
 #include "quarantine.hpp"
+#include "protected_paths.hpp"
 
 #include <filesystem>
 #include <exception>
@@ -70,8 +71,7 @@ bool validRelative(const fs::path& relative)
         return false;
     for (const auto& component : relative)
         if (component.empty() || component == "." || component == ".." ||
-            component == ".git" || component == quarantineName ||
-            component == ".folderflow-undo")
+            isProtectedName(component))
             return false;
     return true;
 }
@@ -217,7 +217,15 @@ bool rootPath(const fs::path& supplied, fs::path& root)
 {
     std::error_code ec;
     root = fs::absolute(supplied, ec).lexically_normal();
-    return !supplied.empty() && !ec && plainChain(root);
+    if (supplied.empty() || ec || !plainChain(root))
+        return false;
+    return !isProtectedLocation(root, ec) && !ec;
+}
+
+bool ordinaryParent(const fs::path& path)
+{
+    std::error_code ec;
+    return plainChain(path) && !isProtectedLocation(path, ec) && !ec;
 }
 
 bool storedLocation(const fs::path& root, const std::string& id,
@@ -243,7 +251,7 @@ int quarantineFile(const fs::path& selected, const fs::path& relative,
 {
     fs::path root;
     if (!rootPath(selected, root) || !validRelative(relative) ||
-        !plainChain((root / relative).parent_path()) ||
+        !ordinaryParent((root / relative).parent_path()) ||
         !plain(root / relative, false))
     {
         errors << "Unsafe or missing selected file.\n";
@@ -307,7 +315,7 @@ int quarantineFile(const fs::path& selected, const fs::path& relative,
         errors << "Recovery record could not be saved; file was not moved. ID: " << id << '\n';
         return 1;
     }
-    if (!plainChain(source.parent_path()) || !plain(source, false) ||
+    if (!ordinaryParent(source.parent_path()) || !plain(source, false) ||
         fs::file_size(source, ec) != bytes || ec ||
         !moveWithoutOverwrite(source, root / stored))
     {
@@ -408,7 +416,7 @@ int restoreQuarantine(const fs::path& selected, const std::string& id,
         return 1;
     }
     const auto destination = root / record.original;
-    if (!plainChain(destination.parent_path()))
+    if (!ordinaryParent(destination.parent_path()))
     {
         errors << "Original folder is missing or unsafe.\n";
         return 1;

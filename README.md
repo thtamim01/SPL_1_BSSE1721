@@ -66,6 +66,21 @@ Choose a number for scanning, storage analysis, saved index search, or an
 organization preview. Windows also offers organizing and undoing with
 confirmation. See the [console menu guide](learnings/phase4-4.2-interactive-menu.md).
 
+### Repeatable organization and undo on Windows
+
+Use menu **5** to organize and **6** to undo, or run `--organize <folder> <rules-file>`
+and `--undo <folder>`. An active `.folderflow-undo/moves.log` blocks new
+organization. A successful undo archives it as `moves-N.log` in the same
+directory, so the next organization starts its own journal. Running undo
+with no active journal reports that there is nothing to undo.
+
+Keep the undo directory in place. If a file is missing, an original path is
+occupied, or the journal cannot be finalized, the program keeps the active
+journal for inspection or retry. Undo only attempts to remove empty folders
+recorded as created by that session. Ordinary scans exclude undo data at every
+level. A crash between a move and its journal update can require manual
+inspection. See the [Phase 4.6C guide](learnings/phase4-4.6c-repeatable-organization-and-undo.md).
+
 For the original one-folder scanner prompt, run `folderflow.exe --scan`.
 Press Enter at that prompt to scan the current directory, or supply the folder
 directly with `folderflow.exe --scan "C:\Path With Spaces"`. Scanner exit codes
