@@ -31,6 +31,9 @@ Windows with PowerShell and MSYS2 GCC/G++ is the primary development setup.
 - Keep algorithm steps in small, readable functions with descriptive names.
   Explain the inputs, outputs, invariants, complexity and failure behavior.
   Prefer a feature the student can demonstrate and defend over broader scope.
+- Before implementing a substantial feature, explain the proposed data flow,
+  algorithm and safety boundaries in plain language. Resolve key requirements
+  and favor understanding and verification over rushing to implementation.
 
 ## Architecture and compatibility
 
@@ -39,9 +42,10 @@ Windows with PowerShell and MSYS2 GCC/G++ is the primary development setup.
   stream injection for tests and keep console I/O out of `FileScanner`.
 - Reuse `FileMetadata` and `ScanResult` for scan consumers. Keep scan and storage
   output deterministic, preserve unknown metadata, and report partial results.
-  Keep `.git` and `.folderflow-quarantine` excluded and retain symlink and Windows
-  reparse-point checks. Preserve CLI arguments, exit codes, and compatibility
-  with existing saved indexes and recovery records unless the task changes them.
+  Keep `.git`, `.folderflow-quarantine` and `.folderflow-undo` excluded, and
+  retain symlink and Windows reparse-point checks. Preserve CLI arguments,
+  exit codes, and compatibility with existing saved indexes and recovery
+  records unless the task changes them.
 - Keep extension rules in `.extension=Folder` form with one destination folder
   name. Preserve read-only previews and duplicate reports. Confirm duplicate
   content byte-for-byte after size and hash filtering. Preserve path validation,
@@ -63,7 +67,8 @@ Windows with PowerShell and MSYS2 GCC/G++ is the primary development setup.
   Independently investigate and fix errors introduced by the change, then rerun
   the checks. Report fresh `PASS`, `FAIL`, and `SKIP` results separately, identify
   the platform, and call out checks you could not run. Never fabricate results
-  or progress.
+  or progress. Before committing implementation changes, run the applicable
+  tests and review the evidence.
 - Update usage or test instructions where behavior changes. For the viva,
   explain important algorithms, data structures, design decisions, failure
   handling, complexity where useful, and how to demonstrate the change. Follow

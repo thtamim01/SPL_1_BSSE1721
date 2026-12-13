@@ -1,28 +1,32 @@
 # FolderFlow Guardian
 
-Automated File Organization, Storage Analysis, Versioning and Recovery System.
-SPL-1, IIT, University of Dhaka.
+Folder organization, storage analysis, indexing and recoverable file moves.
+SPL-1 at IIT, University of Dhaka.
 Student: Md. Tasnimul Hasan Tamim (BSSE1721).
 C++17; primary platform: Windows, VS Code, MSYS2 GCC/G++.
 
-## Current checkpoint
+## Current capabilities through Phase 4.6C
 
-The scanner accepts a root, traverses ordinary child folders, returns relative
-paths/type/extension/size/modification metadata, and prints file/folder counts
-and logical byte/decimal KB/MB totals. .git and quarantine data are excluded. Links and non-regular
-entries are skipped. Inaccessible content or measurement failures produce
-issues and partial results instead of silently complete totals.
-
-Saved index creation, refresh, comparison, filename search and extension search
-are available from the CLI and interactive menu. Phase 3
-adds extension rules, evaluation, dry-run preview, and Windows organization
-and undo. Phase 4.1 adds a read-only storage report with counts and bytes by
-extension and rankings for files and folders.
+- Scan a selected folder and report relative paths, entry kinds, file extensions,
+  byte lengths, modification metadata and logical totals. The scanner excludes
+  `.git`, `.folderflow-quarantine` and `.folderflow-undo`, skips links and
+  non-regular entries, and reports incomplete results.
+- Analyze a live folder by extension, measured bytes and its largest files and
+  folder subtrees.
+- Create, load, refresh and compare saved V1 metadata indexes. Search by
+  filename substring or extension. The saved-index summary reports file count.
+- Evaluate `.extension=Folder` rules and preview moves. On Windows, organize
+  files without overwriting, undo the active session and keep its journal history.
+- Report byte-verified whole-file duplicates without changing files.
+  Quarantine or restore a selected file separately with confirmation.
 
     .\build\folderflow.exe --analyze-storage "C:\Path\To\Folder" 5
 
-See [Storage analysis](learnings/phase4-4.1-storage-analysis.md) for the demo,
-algorithm and references. Versioning and snapshots are future work.
+See [Storage analysis](learnings/phase4-4.1-storage-analysis.md) for its demo
+and algorithm. Broader metadata rules and search filters, version history,
+fixed-size chunk storage and reuse, file reconstruction, and folder snapshot
+creation, comparison and restoration remain open. Duplicate reporting does
+not store chunks or reclaim disk space.
 
 ## Build and test on Windows
 
@@ -62,16 +66,18 @@ Run the interactive menu from the repository root:
 
     .\build\folderflow.exe
 
-Choose a number for scanning, storage analysis, saved index search, or an
-organization preview. Windows also offers organizing and undoing with
-confirmation. See the [console menu guide](learnings/phase4-4.2-interactive-menu.md).
+The menu includes scanning, storage analysis, saved index management,
+organization preview, duplicates and quarantine. On Windows the menu also
+offers organization and undo with confirmation. See the
+[console menu guide](learnings/phase4-4.2-interactive-menu.md).
 
 ### Repeatable organization and undo on Windows
 
 Use menu **5** to organize and **6** to undo, or run `--organize <folder> <rules-file>`
-and `--undo <folder>`. An active `.folderflow-undo/moves.log` blocks new
-organization. A successful undo archives it as `moves-N.log` in the same
-directory, so the next organization starts its own journal. Running undo
+and `--undo <folder>`. The menu asks for `YES`. The direct commands execute
+without a separate confirmation prompt. An active `.folderflow-undo/moves.log`
+blocks new organization. A successful undo archives it as `moves-N.log` in the
+same directory, so the next organization starts its own journal. Running undo
 with no active journal reports that there is nothing to undo.
 
 Keep the undo directory in place. If a file is missing, an original path is
@@ -97,30 +103,39 @@ The fixture is uniquely created under TEMP; no personal files are modified.
 
 ## Verification boundaries
 
-The Phase 1.5 Linux checkpoint is archived in `docs/evidence/phase1-1.5-linux.txt`.
-The current Windows index workflow and test evidence are recorded in the
-[Phase 4.6B guide](learnings/phase4-4.6b-interactive-index-management.md).
+The latest recorded Windows regression at Phase 4.6C had **114 effective
+passes, 0 failures and 9 skips**. The [Phase 4.6C guide](learnings/phase4-4.6c-repeatable-organization-and-undo.md#windows-verification)
+describes the skipped fixtures. [Earlier Linux scanner evidence](docs/evidence/phase1-1.5-linux.txt)
+covers its own checkpoint.
 
-Windows conservatively skips all reparse points, including cloud placeholders.
+Windows scanning rejects a linked or reparse-point root and skips reparse
+points encountered during traversal, including cloud placeholders. The scanner
+checks the selected root's resolved location for protected data. An ordinary
+selected root can still have a linked ancestor.
 The read-only scanner is not an atomic snapshot or protection against hostile
 concurrent path replacement. Sizes are per-path logical lengths, not physical
-allocation; hard links may count data multiple times. File times are filesystem
-clock values, not yet a portable persistence format. No benchmark is claimed.
+allocation and hard links may count data multiple times. Saved modification
+times are filesystem-clock values with no cross-platform time format. Quarantine
+needs the original parent directory for restoration and checks payload size.
+Recovery journals can require manual inspection after interruption. No benchmark
+or crash-atomic recovery result is claimed.
 
 ## Navigation
 
 - [Master phase tracker](docs/DEVELOPMENT_ROADMAP.md)
+- [Requirements, code and test evidence](docs/REQUIREMENTS_TRACEABILITY.md)
 - [Dated progress and commit evidence](docs/PROGRESS_LOG.md)
-- [Four-session board and midterm checklist](docs/MIDTERM_READINESS.md)
+- [Historical midterm board](docs/MIDTERM_READINESS.md)
 - [Architecture](docs/architecture.md)
 - [Learning manuals](learnings/README.md)
-- [Test instructions](tests/README.md)
+- [Test notes by milestone](tests/README.md)
 - [Historical manual tests](docs/testing.md)
 - [Viva notes](docs/viva-notes.md)
 
 New branches use phase/subphase IDs. Historical branches/commits remain intact.
 Tested locally, published on a branch, and integrated into main are distinct
 checkpoints.
+
 ## Saved index demo
 
 In the interactive menu, use **11** to create an index, **12** to refresh it,

@@ -1,7 +1,8 @@
 # FolderFlow Guardian - Learning Index
 
-Read each manual beside the cited source and Git commit. Notes explain actual
-code; they do not invent personal learning experiences.
+Read each manual beside its cited source and Git commit. Earlier manuals
+describe their own checkpoints. Use the phase roadmap and traceability matrix
+for current behavior and open work.
 
 | Subphase | Manual |
 | --- | --- |
@@ -21,3 +22,10 @@ Recorded Linux results and new Windows execution must be identified separately.
 - [Phase 4.3A — Modular CLI architecture](phase4-4.3a-cli-refactoring.md)
 - [Phase 4.4 — Content-based duplicate detection](phase4-4.4-duplicate-detection.md)
 - [Phase 4.5A — Safe quarantine and recovery](phase4-4.5a-safe-quarantine.md)
+- [Phase 4.6A — Buffered byte sizing and merge sort](phase4-4.6a-core-algorithm-reconstruction.md)
+- [Phase 4.6B — Interactive index management and custom search](phase4-4.6b-interactive-index-management.md)
+- [Phase 4.6C — Repeatable organization and safe undo](phase4-4.6c-repeatable-organization-and-undo.md)
+
+Current references are the [development roadmap](../docs/DEVELOPMENT_ROADMAP.md),
+[requirements traceability matrix](../docs/REQUIREMENTS_TRACEABILITY.md) and
+[viva notes](../docs/viva-notes.md).

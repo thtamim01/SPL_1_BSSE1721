@@ -1,91 +1,100 @@
-# Architecture
+# FolderFlow Guardian architecture
 
-## Current CLI entry point (Phase 4.3A)
+Source checkpoint `49c35fb` through Phase 4.6C. The application is a C++17
+console tool for one selected root at a time. Windows is the primary verified
+platform. See the [traceability matrix](REQUIREMENTS_TRACEABILITY.md) for test
+coverage and open requirements.
 
-`main.cpp` passes the command arguments and console streams to `runCli`.
-The dispatcher runs a direct command or starts the interactive menu. Menu
-selections call the same command handler through a callback. The Windows
-organization and undo handlers moved with the dispatcher. See the
-[Phase 4.3A manual](../learnings/phase4-4.3a-cli-refactoring.md).
+## Entry points and data flow
 
-## Phase 1 checkpoint
+`main` passes arguments and streams to `runCli`. With arguments, the
+dispatcher calls `runCommand` directly. With no arguments, `runMenu` collects
+paths and choices, then calls the same handler through a callback. Streams
+are injectable for tests. The scanner returns structured data without writing
+console output.
 
-Subphases: 1.3, 1.4 and 1.5. Implementation: 21c4bf9; tests: 69bb869.
+```mermaid
+flowchart TD
+    Main["main / runCli"] -->|"direct command"| Dispatch["runCommand"]
+    Main -->|"no arguments"| Menu["runMenu"]
+    Menu --> Dispatch
+    Dispatch --> Scan["FileScanner::scan"]
+    Scan --> Data["ScanResult and FileMetadata"]
+    Data --> Reports["Scan output, storage analysis and duplicate detection"]
+    Data --> Index["V1 index create, refresh and live comparison"]
+    Data --> Plan["Extension rules and organization preview"]
+    Plan --> Organize["Windows organizer"]
+    Organize --> Journal["Active V1 move journal"]
+    Dispatch --> Undo["Windows undo and archive"]
+    Undo --> Journal
+    Dispatch --> Search["Read and search a saved V1 index"]
+    Dispatch --> Quarantine["Quarantine, list and restore by recovery ID"]
+```
 
-## Components
+The diagram shows data dependencies. Storage, duplicate detection, and index
+management invoke the shared scanner through their own entry points. Undo,
+quarantine, and loading or searching an existing index do not require a scan.
 
-| File | Responsibility |
+## Implemented modules
+
+| Module | Responsibility and key functions |
 | --- | --- |
-| src/main.cpp | Start application using standard streams; return its exit status |
-| src/application.hpp / .cpp | Selected-path input, entry display, totals, issues and status |
-| src/file_metadata.hpp | FileMetadata, EntryKind, ScanIssue and ScanResult value types |
-| src/scanner.hpp / .cpp | Selected-root traversal, exclusions, metadata and guarded totals |
-| tests/scanner_tests.cpp | Explicit checks and exclusively owned disposable fixtures |
-| scripts/build.ps1 | Compile all production translation units; stop after a build failure |
-| scripts/test.ps1 | Build application/test runner; execute tests and propagate failure |
+| [main.cpp](../src/main.cpp), [cli_dispatcher.cpp](../src/cli_dispatcher.cpp), [menu.cpp](../src/menu.cpp) | `main` delegates to `runCli`. `runCommand` routes arguments and confirms quarantine and restoration. `runMenu` validates inputs and confirms organization and undo. Direct `--organize` and `--undo` do not prompt. |
+| [application.cpp](../src/application.cpp) | `runApplication`, `runFolderScan`, and `runStorageAnalysis` present results and partial-result exit codes. The ordinary scan prints an in-memory index count. |
+| [file_metadata.hpp](../src/file_metadata.hpp), [scanner.cpp](../src/scanner.cpp) | `FileScanner::scan` classifies entries, records `ScanIssue` values and returns `ScanResult`. `measureFileSizeByReading` counts buffered binary reads. `mergeSortEntries` and `mergeEntries` order records. |
+| [protected_paths.cpp](../src/protected_paths.cpp) | `isProtectedName`, `hasProtectedComponent`, `isProtectedLocation` and `isOrdinaryPathComponent` support protected names, resolved-root and destination checks, and component validation. Callers also enforce their own parent, link and reparse checks. |
+| [storage_analyzer.cpp](../src/storage_analyzer.cpp) | `analyzeStorage` aggregates by extension and adds measured bytes to each ancestor folder. `TopItems` uses explicit heap operations for bounded file and folder rankings. |
+| [file_index.cpp](../src/file_index.cpp) | `FileIndex::add` and `findByPath` use normalized, case-sensitive relative keys. `findByExtension` uses normalized buckets and `findByName` calls `containsSubstring`. `saveToFile` and `loadFromFile` serialize metadata in V1. |
+| [index_management.cpp](../src/index_management.cpp) | `writeSavedIndex` creates a fresh index or refreshes a validated index after `YES`. `scanIntoIndex` requires a complete scan. `compareSavedIndex` compares the saved records with a live scan. `publishIndex` handles filesystem publication. |
+| [rule_config.cpp](../src/rule_config.cpp), [cli_dispatcher.cpp](../src/cli_dispatcher.cpp) | `loadExtensionRules` parses one extension-to-folder mapping per rule and rejects duplicate extensions. The rule branch of `runCommand` groups proposals by destination, reports conflicts, and passes single-source proposals to the organizer. |
+| [organization.cpp](../src/organization.cpp) | Windows-only `organizeFiles` validates and moves without overwriting. `undoOrganization`, `parseJournal`, `restoreMoves`, `cleanCreatedFolders` and `archiveJournal` implement reverse replay, nonrecursive cleanup and archival. |
+| [duplicate_detector.cpp](../src/duplicate_detector.cpp) | `detectDuplicates` buckets by size, hashes candidates with `hashFile`, then compares bytes using `compareFiles`. `runDuplicateDetection` reports groups, logical-byte estimates and unverifiable files. |
+| [quarantine.cpp](../src/quarantine.cpp) | `quarantineFile` moves one explicitly chosen file and records its metadata. `listQuarantine` reports record state. `restoreQuarantine` uses the recovery ID and refuses an occupied original destination. |
 
-The application calls FileScanner::scan and presents the returned ScanResult.
-The scanner does not print or read console input. Phase 2 can consume records
-directly rather than parsing the terminal output.
+## Algorithms and failure behavior
 
-## Traversal and metadata
+- **Scan.** A vector holds pending directories for iterative depth-first
+  traversal. File lengths are measured with a 64 KiB buffer. The stable merge
+  sort uses one reusable record buffer and O(N log N) path comparisons for N
+  records. Traversal and retained records add filesystem work and O(N) storage
+  in the worst case. Reading byte lengths also costs O(B) for B bytes consumed.
+  Unknown sizes stay optional. Invalid roots return 1. Successful entries
+  from an incomplete scan are reported with warnings and exit 2.
+- **Storage and search.** A bounded heap keeps its weakest retained item at
+  the root. Size descending and relative path ascending resolve ranking ties.
+  Filename search checks each possible starting position with explicit byte
+  comparisons. Extension search looks up an ASCII-normalized bucket. Saved
+  index comparison checks relative path, optional size and clock tick values
+  and suppresses the comparison when the live scan reports an issue.
+- **File safety.** Ordinary scanning excludes `.git`, `.folderflow-quarantine`
+  and `.folderflow-undo`. Windows skips reparse points and checks resolved
+  locations for protected aliases. Path validation and native no-overwrite
+  operations reduce accidental data loss. The code does not provide an atomic
+  filesystem view or protection against hostile concurrent mutation.
+- **Duplicate reporting.** A 64-bit FNV-1a fingerprint narrows candidates.
+  Buffered byte comparison establishes equality. The report is read-only.
+  Quarantine is a separate confirmed, file-by-file operation.
 
-A vector acts as a LIFO stack of pending directories: push_back adds a folder;
-back/pop_back remove the last one. This is iterative depth-first traversal.
-Opening a directory separately allows a denied child to be recorded while
-other pending folders are still scanned; silent permission skipping is avoided.
+## Persistent data
 
-FileMetadata stores relative path, kind, exact extension, optional byte size
-and optional filesystem modification time. Extension case is preserved.
-File time is an opaque filesystem clock value, not yet a portable serialized
-timestamp or a formatted calendar date.
+| Data | Contents and behavior | Boundaries |
+| --- | --- | --- |
+| User-chosen V1 index | `FOLDERFLOW_INDEX 1` with quoted relative regular-file paths and extensions, optional byte lengths and filesystem clock ticks. Create and refresh use a temporary, validated index outside the source tree. Create refuses overwrite. Refresh requires confirmation. | A metadata inventory with no root identity, payload bytes, directory manifest or portable timestamp contract. A same-size edit with unchanged modification time can escape comparison. |
+| `.folderflow-undo/moves.log` and `moves-N.log` | Exclusive active `FOLDERFLOW_MOVE_JOURNAL_V1` file. Undo parses recorded moves to a vector, restores from its end, and records each restore before popping it. A completed session is archived without replacing earlier logs. | Only the active session is replayed. A V1 record tracks paths and outcomes. Crash ambiguity may require inspection. Cleanup tries only recorded session-created empty folders. |
+| `.folderflow-quarantine/<id>/record.txt` and `payload` | `FOLDERFLOW_QUARANTINE_V1` stores the original path, stored path, size and status. The payload is the whole moved file. Restoration checks the record, size, parent path and destination. | A path/size sanity check with no content integrity proof. Windows and supported Linux filesystems have no-replace move implementations. Crash-atomic recovery and a retention policy are open. |
 
-An absent size is unknown, not zero. Only successful measurements enter the
-total. The max-current check prevents unsigned overflow. Counters use uintmax_t.
-Records are sorted by generic UTF-8 relative path for stable presentation.
-The selected root is not one of its own children. Totals are logical lengths
-per path, not physical allocated disk usage; hard links can count more than once.
+Version history, persistent chunks and reference tracking, file reconstruction,
+and folder snapshots have no implementation at this checkpoint. The scanner
+and duplicate detector use transient read buffers. The saved index, undo
+archives, and quarantine payloads have the distinct roles described above.
 
-## Exclusions and failure contract
+## Verification
 
-- Exclude entries named .git, including worktree pointer files.
-- Reject selected roots containing a .git component.
-- Reject symlink roots; skip discovered file/directory/broken symlinks.
-- On Windows, GetFileAttributesW conservatively skips all reparse points,
-  including junctions and cloud placeholders. That Windows code path is unverified
-  until a Windows build/test. This is the sole platform-specific helper.
-- Report other non-regular entries as skipped, not ordinary files.
-- Each issue contains path, operation and error text. Any issue makes the result
-  incomplete; successful sibling measurements remain available.
-- CLI status: 0 complete, 1 invalid/no input, 2 incomplete scan.
-- Blank interactive input retains the current-directory default. EOF exits with
-  1 instead of silently scanning the working directory.
-
-This scanner is read-only. It is not an atomic snapshot and is not protection
-against hostile concurrent link replacement. Mutating modules will require
-additional validation. Windows ACL/reparse behavior and console Unicode
-input remain platform-verification gates.
-
-## Testability and complexity
-
-FileScanner optionally accepts a FileSizeReader callable. Its default calls
-real file_size. Tests supply deterministic failure/overflow behavior without
-editing production source. An application overload accepts a scanner to test
-the actual partial-result warning and process status.
-
-For N visited entries: O(N) filesystem operations and O(N log N) path comparisons
-for sorting. Retained records and pending-directory stack require O(N) records
-in the worst case, not merely O(depth). Paths, string lengths and filesystem
-latency add costs. No measured performance claim is made.
-
-## Future boundary
-
-Phase 2 adds indexing/search/heap analytics. Phase 3 adds rules, immutable plans,
-validated moves and undo. Those modules do not exist yet; no empty future
-implementation files were created.
-
-## Phase 2.1 index
-`application.cpp` feeds scanned entries to `FileIndex` and displays the indexed count.
-The index owns regular-file metadata in a path-keyed map and holds extension buckets
-of keys. Each instance describes one scan root. See the [manual](../learnings/phase2-2.1-file-index.md)
-for lookup costs, ownership, normalization and limits. Persistence is deferred to 2.2.
+[build.ps1](../scripts/build.ps1) compiles the application with C++17 and
+warnings enabled. [test.ps1](../scripts/test.ps1) builds and runs the scanner,
+file index, storage, menu, dispatcher, duplicate, and quarantine suites.
+Failures stop the script. Tests inject scanner size errors and hash collisions,
+script console input, and use disposable folders. Historical Linux and
+Windows evidence, current test coverage, and remaining native fixture gaps are
+listed in the [roadmap](DEVELOPMENT_ROADMAP.md) and
+[traceability matrix](REQUIREMENTS_TRACEABILITY.md).

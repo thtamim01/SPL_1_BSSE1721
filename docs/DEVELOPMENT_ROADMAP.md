@@ -1,624 +1,157 @@
 # FolderFlow Guardian - Development Roadmap
 
-Authoritative hierarchy: FULL PROJECT -> DEVELOPMENT PHASE -> NUMBERED SUBPHASE -> A-E MICRO-WORKFLOW -> TESTED COMMIT -> PHASE CHECKPOINT.
-
-Audit: 3 November 2026 (Asia/Dhaka). Baseline: `32bd6a5ab11f9216023e91e3cd47cad77415487f` on `feature/storage-analysis`; `main` is `b9b9b7f`. This replaces the earlier 14-phase planning scheme; existing commits and historical notes retain their original names.
-
 ## Current development sequence
 
-Phase 2 (persistent index and search) and Phase 3 (rule-based organization
-and undo) reached `main` through pull requests #1 and #2. The Phase 4.1
-storage analysis work starts at merge commit `9451701`.
+Phase 4.7A reviews source checkpoint
+`49c35fba13f4f82be7860fb350cadc5f33018123` on
+`phase4/4.7a-requirements-and-roadmap-reconciliation`. The application on that
+checkpoint includes Phase 4.6C. Phase 4.7A reconciles documentation and records
+requirements coverage before Phase 5.
 
-The current Phase 4 sequence is 4.1 storage analysis, 4.2 interactive menu,
-4.3 architecture refactoring, 4.4 duplicate detection and 4.5 safe cleanup
-and recovery. The numbered table below is the earlier plan. In particular,
-its storage analytics entry under 2.4 now belongs to Phase 4.1.
+The tables describe the acceptance scope in each row. Use the
+[requirements traceability matrix](REQUIREMENTS_TRACEABILITY.md) for the
+functions, tests, limitations and remaining work behind a status. Runtime
+evidence applies to the named checkpoint. Publication and integration into
+`main` are separate Git milestones.
 
-## Status rules
+## Historical checkpoints
 
-Only these states are used: NOT STARTED; IN PROGRESS; IMPLEMENTED — UNVERIFIED; TESTED; INTEGRATED; PUBLISHED; BLOCKED. A higher state applies only to the acceptance scope supported by evidence. PUBLISHED identifies the exact verified remote branch/commit, not completion of every platform test. INTEGRATED names the target integration; main integration is recorded separately. Old manual evidence is identified as historical, not a fresh execution.
+- The 3 November 2026 audit replaced the earlier 14-phase planning scheme with
+  development phases 0–7. Its storage-branch baseline was `32bd6a5` and its
+  recorded main was `b9b9b7f`. The original phase tracker is preserved in Git
+  (`git show a30fa1e:docs/DEVELOPMENT_ROADMAP.md`).
+- The early scanner commits cover basic scan `0cd749d`, recursive traversal
+  `d5f1be1`, Git exclusion `b9b9b7f`, byte totals `8dca41f`, size errors
+  `827958a` and link policy `32bd6a5`. The modular implementation `21c4bf9`
+  and tests `69bb869` subsequently recorded 25 Linux passes. Phase 1.5 Windows
+  verification at source `8999f4b` recorded 19 passes, 0 failures and 6 skips.
+  [Linux scanner evidence](evidence/phase1-1.5-linux.txt) · [Windows scanner evidence](evidence/phase1-1.5-windows.txt)
+- Phase 2 reached `main` in merge `373e016` (PR #1). Phase 3 reached
+  `main` in merge `9451701` (PR #2). Phase 4.1 starts from `9451701`.
+- Phases 4.6A, 4.6B and 4.6C were published on their development branches.
+  The Phase 4.6C publication verified its remote at `49c35fb` and `main`
+  at `945170192bee85a950374daa0c28feecb4ebd13c`. The local `main` and
+  cached `origin/main` refs still match that main SHA in this audit.
+  See the [dated progress log](PROGRESS_LOG.md) for verification details.
 
-A Develop -> B Verify -> C Integrate -> D Smoke Check -> E Document. Commits follow meaningful changes, not a fixed quota. New branch convention: `phaseN/N.M-short-description`. The Phase 1 checkpoint branch was `phase1/1.5-modular-scanner`, covering the dependent 1.3/1.4 corrections and 1.5 extraction.
+## Phase 0 - Foundation
 
-## Historical evidence
-
-- 0.1-0.4: prior Windows builds, commits and pushes in this conversation; fresh public clone and branch/history inspection on 3 November. Windows filesystem and environment are not directly accessible here.
-- 1.1: `0cd749d`; 1.2: `d5f1be1`; initial 1.3 exclusion: `b9b9b7f`.
-- Storage baseline: `8dca41f`; size-error reporting: `827958a`; test/progress notes: `65ba54d`; link/non-regular policy: `32bd6a5`.
-- Historical Windows normal fixture: two files, two directories, 1500000 bytes; temporary-copy size fault: one measurement fails and measured total becomes 1000000 bytes.
-- Windows symbolic-link creation was blocked by privilege requirements. No Windows link-runtime pass is claimed.
-
-## Historical Phase 1 local checkpoint
-
-Implementation 21c4bf9; tests 69bb869. Native suite: 25 passed, 0 failed,
-0 skipped; real executable smoke passed. These remain local commits until
-remote publication is verified. Publication is BLOCKED by missing GitHub write
-credentials in this workspace; the guarded bundle handoff is the next action.
-Main is untouched. No new Windows run is claimed.
-
-## Full tracker
-
-## DEVELOPMENT PHASE 0 - Foundation
-
-- Phase status: IN PROGRESS.
-- Phase acceptance/evidence: Historical foundation preserved; current Windows recheck remains pending.
-- Dependencies: Existing project and supplied proposal.
-- Related commits, learning manuals, known problems and next action: see all five subphase records below.
-
-| ID | Feature | Status | Acceptance criterion |
+| ID | Milestone | Current status | Evidence or remaining gate |
 | --- | --- | --- | --- |
-| 0.1 | Git configuration and GitHub connection | TESTED | Inspect branch/remotes and recorded successful push. |
-| 0.2 | C++17 compiler and build setup | TESTED | Compile the existing source; current Windows rerun pending. |
-| 0.3 | Initial project structure | PUBLISHED | Source, docs, README and ignore rules exist. |
-| 0.4 | Git branching, commits, pushes, and merges | PUBLISHED | Existing authentic branches and ancestry remain intact. |
-| 0.5 | Original repository baseline and proposal preservation | TESTED | Retain original history and supplied proposal; scope mapping below. |
+| 0.1 | Git configuration and GitHub connection | IMPLEMENTED AND VERIFIED | Recorded pushes and ref verification through Phase 4.6C |
+| 0.2 | C++17 compiler and build setup | IMPLEMENTED AND VERIFIED | Windows scripts and the Phase 4.6C GCC 16.1.0 build |
+| 0.3 | Project structure | IMPLEMENTED AND VERIFIED | Source, tests, scripts, docs and learning guides exist |
+| 0.4 | Branch, commit and integration workflow | IMPLEMENTED AND VERIFIED | Local history, published checkpoints and Phase 2/3 merges |
+| 0.5 | Repository baseline and proposal preservation | PARTIALLY IMPLEMENTED | Git history and the proposal summary are available. Obtain the approved proposal itself |
 
-### 0.1 - Git configuration and GitHub connection
-- Phase/subphase: 0 / 0.1.
-- Status: TESTED.
-- Acceptance: Inspect branch/remotes and recorded successful push.
-- Test evidence: Historical evidence above; no new runtime execution claimed in this initial tracker.
-- Related commits: See historical evidence above.
-- Learning manual: [Foundation](../learnings/phase0-foundation.md).
-- Dependencies: Existing repository and supplied proposal.
-- Known problems: Current Windows recheck pending.
-- Next action: Reverify current environment when Windows checkout is available.
+## Phase 1 - File scanning and metadata
 
-### 0.2 - C++17 compiler and build setup
-- Phase/subphase: 0 / 0.2.
-- Status: TESTED.
-- Acceptance: Compile the existing source; current Windows rerun pending.
-- Test evidence: Historical evidence above; no new runtime execution claimed in this initial tracker.
-- Related commits: See historical evidence above.
-- Learning manual: [Foundation](../learnings/phase0-foundation.md).
-- Dependencies: Existing repository and supplied proposal.
-- Known problems: Current Windows recheck pending.
-- Next action: Reverify current environment when Windows checkout is available.
-
-### 0.3 - Initial project structure
-- Phase/subphase: 0 / 0.3.
-- Status: PUBLISHED.
-- Acceptance: Source, docs, README and ignore rules exist.
-- Test evidence: Historical evidence above; no new runtime execution claimed in this initial tracker.
-- Related commits: See historical evidence above.
-- Learning manual: [Foundation](../learnings/phase0-foundation.md).
-- Dependencies: Existing repository and supplied proposal.
-- Known problems: Current Windows recheck pending.
-- Next action: Reverify current environment when Windows checkout is available.
-
-### 0.4 - Git branching, commits, pushes, and merges
-- Phase/subphase: 0 / 0.4.
-- Status: PUBLISHED.
-- Acceptance: Existing authentic branches and ancestry remain intact.
-- Test evidence: Historical evidence above; no new runtime execution claimed in this initial tracker.
-- Related commits: See historical evidence above.
-- Learning manual: [Foundation](../learnings/phase0-foundation.md).
-- Dependencies: Existing repository and supplied proposal.
-- Known problems: Current Windows recheck pending.
-- Next action: Reverify current environment when Windows checkout is available.
-
-### 0.5 - Original repository baseline and proposal preservation
-- Phase/subphase: 0 / 0.5.
-- Status: TESTED.
-- Acceptance: Retain original history and supplied proposal; scope mapping below.
-- Test evidence: Historical evidence above; no new runtime execution claimed in this initial tracker.
-- Related commits: See historical evidence above.
-- Learning manual: [Foundation](../learnings/phase0-foundation.md).
-- Dependencies: Existing repository and supplied proposal.
-- Known problems: Current Windows recheck pending.
-- Next action: Reverify current environment when Windows checkout is available.
-
-## DEVELOPMENT PHASE 1 - File Scanning and Metadata
-
-- Phase status: TESTED.
-- Phase acceptance/evidence: Native acceptance passed; Windows execution, publication and main integration remain distinct gates.
-- Dependencies: Applicable previous-phase acceptance.
-- Related commits, learning manuals, known problems and next action: see all five subphase records below.
-
-| ID | Feature | Status | Acceptance criterion |
+| ID | Milestone | Current status | Evidence or remaining gate |
 | --- | --- | --- | --- |
-| 1.1 | Basic directory scanning | TESTED | Validate a selected root and list/count ordinary entries. |
-| 1.2 | Recursive scanning | TESTED | Visit nested folders and display relative paths. |
-| 1.3 | Smart exclusions | TESTED | Exclude .git; skip links; report inaccessible entries without presenting complete totals. |
-| 1.4 | File metadata and storage | TESTED | Return type, extension, size and modification metadata; correct decimal KB/MB. |
-| 1.5 | Modular scanner and automated tests | TESTED | Separate scanner/UI; execute repeatable nested/invalid/exclusion/size checks. |
+| 1.1 | Validate and scan a selected folder | IMPLEMENTED AND VERIFIED | Invalid/empty root checks and interactive or direct input |
+| 1.2 | Traverse nested folders and count entries | IMPLEMENTED AND VERIFIED | Iterative traversal, nested and deep fixtures |
+| 1.3 | Exclude internal data, skip links, report errors | IMPLEMENTED, NOT FULLY VERIFIED | Protected roots and junction/short-name cases verified. Root checks cover the selected directory and its resolved location. Linked ancestors can still occur. Native Windows symlink and ACL-denial skips remain |
+| 1.4 | File metadata and logical storage totals | IMPLEMENTED AND VERIFIED | Optional metadata, guarded totals and Phase 4.6A buffered sizing |
+| 1.5 | Modular scanner and automated coverage | IMPLEMENTED AND VERIFIED | Structured results, injected size reader and historical Windows/Linux evidence |
 
-### 1.1 - Basic directory scanning
-- Phase/subphase: 1 / 1.1.
-- Status: TESTED.
-- Acceptance: Validate a selected root and list/count ordinary entries.
-- Test evidence: 25-case suite and executable smoke in evidence/phase1-1.5-linux.txt; current Windows execution pending.
-- Related commits: 21c4bf9 (implementation), 69bb869 (tests); original published history is retained above.
-- Learning manual: [Phase 1](../learnings/phase1-scanning.md), section 1.1.
-- Dependencies: Phase 0 applicable acceptance.
-- Known problems: Windows scripts/reparse/ACL/console behavior remains unverified; scan is not atomic.
-- Next action: Import the verified Git bundle into a clean Windows checkout, execute the suite, record actual results, and publish through local Git; main integration remains pending.
-- A-E checkpoint: A implemented; B/C/D tested on Linux; E documentation in this checkpoint; Windows execution pending.
+## Phase 2 - Persistent indexing and search
 
-### 1.2 - Recursive scanning
-- Phase/subphase: 1 / 1.2.
-- Status: TESTED.
-- Acceptance: Visit nested folders and display relative paths.
-- Test evidence: 25-case suite and executable smoke in evidence/phase1-1.5-linux.txt; current Windows execution pending.
-- Related commits: 21c4bf9 (implementation), 69bb869 (tests); original published history is retained above.
-- Learning manual: [Phase 1](../learnings/phase1-scanning.md), section 1.2.
-- Dependencies: 1.1.
-- Known problems: Windows scripts/reparse/ACL/console behavior remains unverified; scan is not atomic.
-- Next action: Import the verified Git bundle into a clean Windows checkout, execute the suite, record actual results, and publish through local Git; main integration remains pending.
-- A-E checkpoint: A implemented; B/C/D tested on Linux; E documentation in this checkpoint; Windows execution pending.
-
-### 1.3 - Smart exclusions
-- Phase/subphase: 1 / 1.3.
-- Status: TESTED.
-- Acceptance: Exclude .git; skip links; report inaccessible entries without presenting complete totals.
-- Test evidence: 25-case suite and executable smoke in evidence/phase1-1.5-linux.txt; current Windows execution pending.
-- Related commits: 21c4bf9 (implementation), 69bb869 (tests); original published history is retained above.
-- Learning manual: [Phase 1](../learnings/phase1-scanning.md), section 1.3.
-- Dependencies: 1.2.
-- Known problems: Windows scripts/reparse/ACL/console behavior remains unverified; scan is not atomic.
-- Next action: Import the verified Git bundle into a clean Windows checkout, execute the suite, record actual results, and publish through local Git; main integration remains pending.
-- A-E checkpoint: A implemented; B/C/D tested on Linux; E documentation in this checkpoint; Windows execution pending.
-
-### 1.4 - File metadata and storage
-- Phase/subphase: 1 / 1.4.
-- Status: TESTED.
-- Acceptance: Return type, extension, size and modification metadata; correct decimal KB/MB.
-- Test evidence: 25-case suite and executable smoke in evidence/phase1-1.5-linux.txt; current Windows execution pending.
-- Related commits: 21c4bf9 (implementation), 69bb869 (tests); original published history is retained above.
-- Learning manual: [Phase 1](../learnings/phase1-scanning.md), section 1.4.
-- Dependencies: 1.3.
-- Known problems: Windows scripts/reparse/ACL/console behavior remains unverified; scan is not atomic.
-- Next action: Import the verified Git bundle into a clean Windows checkout, execute the suite, record actual results, and publish through local Git; main integration remains pending.
-- A-E checkpoint: A implemented; B/C/D tested on Linux; E documentation in this checkpoint; Windows execution pending.
-
-### 1.5 - Modular scanner and automated tests
-- Phase/subphase: 1 / 1.5.
-- Status: TESTED.
-- Acceptance: Separate scanner/UI; execute repeatable nested/invalid/exclusion/size checks.
-- Test evidence: 25-case suite and executable smoke in evidence/phase1-1.5-linux.txt; current Windows execution pending.
-- Related commits: 21c4bf9 (implementation), 69bb869 (tests); original published history is retained above.
-- Learning manual: [Phase 1](../learnings/phase1-scanning.md), section 1.5.
-- Dependencies: 1.4.
-- Known problems: Windows scripts/reparse/ACL/console behavior remains unverified; scan is not atomic.
-- Next action: Import the verified Git bundle into a clean Windows checkout, execute the suite, record actual results, and publish through local Git; main integration remains pending.
-- A-E checkpoint: A implemented; B/C/D tested on Linux; E documentation in this checkpoint; Windows execution pending.
-
-## DEVELOPMENT PHASE 2 - Persistent Indexing and Intelligent Search
-
-- Phase status: NOT STARTED.
-- Phase acceptance/evidence: Planned acceptance only; no implementation or test evidence.
-- Dependencies: Applicable previous-phase acceptance.
-- Related commits, learning manuals, known problems and next action: see all five subphase records below.
-
-| ID | Feature | Status | Acceptance criterion |
+| ID | Milestone | Current status | Evidence or remaining gate |
 | --- | --- | --- | --- |
-| 2.1 | Index data structures | TESTED | Define file keys/records and justify lookup structures. |
-| 2.2 | Persistent indexing | NOT STARTED | Round-trip validated records after restart; identify stale/missing files. |
-| 2.3 | Search engine | NOT STARTED | Name/extension and useful metadata filters; empty/invalid query behavior. |
-| 2.4 | Storage analytics | NOT STARTED | Heap-based largest-file ranking and extension/storage summaries. |
-| 2.5 | Index/search integration and tests | NOT STARTED | Correct persistent reload, search, ranking and documented complexity. |
+| 2.1 | Path-keyed metadata and extension buckets | IMPLEMENTED AND VERIFIED | `9ba7074`, round-trip and normalized-key test coverage |
+| 2.2 | V1 save, load and stale-record comparison | IMPLEMENTED AND VERIFIED | `862d871`, `ba9a1f2`, `ebb4d15`; safe create, confirmed refresh and complete-scan gate at 4.6B |
+| 2.3 | Filename/extension and broader metadata search | PARTIALLY IMPLEMENTED | Filename `e7c48f2` and Phase 4.6B extension search work. Broader filters need proposal confirmation and implementation |
+| 2.4 | Index summary and storage analytics | IMPLEMENTED AND VERIFIED | `b68077a` adds saved-index file count. The live extension and heap rankings ship in 4.1 |
+| 2.5 | Index integration, documentation and tests | IMPLEMENTED AND VERIFIED | `c8f6cae`, merge `373e016`; Phase 4.6B adds CLI/menu and persistence regression cases |
 
-### 2.1 - Index data structures
-- Phase/subphase: 2 / 2.1.
-- Status: TESTED.
-- Acceptance: File records keyed by relative path, extension grouping, replacement, documented complexity and application integration.
-- Test evidence: [Native Linux results](evidence/phase2-2.1-linux.txt): 11 index tests passed; 25 scanner/application regressions passed. Windows verified: 19 scanner tests passed, 0 failed, 6 skipped; 11 index tests passed, 0 failed.
-- Related commits: Windows checkpoint commit pending; no Phase 2.1 publication claimed.
-- Learning manual: [Phase 2.1](../learnings/phase2-2.1-file-index.md).
-- Dependencies: Published Phase 1.5 scanner checkpoint (user's Windows branch).
-- Known problems: In-memory only; case-sensitive path keys; extension queries ASCII-normalized; partial scans yield partial indexes.
-- Next action: Review code, run Windows suites, record actual evidence, commit and push phase2/2.1-index-data-structures. Then begin 2.2.
+## Phase 3 - Rule-based organization
 
-### 2.2 - Persistent indexing
-- Phase/subphase: 2 / 2.2.
-- Status: NOT STARTED.
-- Acceptance: Round-trip validated records after restart; identify stale/missing files.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 2.1.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 2.3 - Search engine
-- Phase/subphase: 2 / 2.3.
-- Status: NOT STARTED.
-- Acceptance: Name/extension and useful metadata filters; empty/invalid query behavior.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 2.2.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 2.4 - Storage analytics
-- Phase/subphase: 2 / 2.4.
-- Status: NOT STARTED.
-- Acceptance: Heap-based largest-file ranking and extension/storage summaries.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 2.3.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 2.5 - Index/search integration and tests
-- Phase/subphase: 2 / 2.5.
-- Status: NOT STARTED.
-- Acceptance: Correct persistent reload, search, ranking and documented complexity.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 2.4.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-## DEVELOPMENT PHASE 3 - Rule-Based File Organization
-
-- Phase status: NOT STARTED.
-- Phase acceptance/evidence: Planned acceptance only; no implementation or test evidence.
-- Dependencies: Applicable previous-phase acceptance.
-- Related commits, learning manuals, known problems and next action: see all five subphase records below.
-
-| ID | Feature | Status | Acceptance criterion |
+| ID | Milestone | Current status | Evidence or remaining gate |
 | --- | --- | --- | --- |
-| 3.1 | Rule configuration | NOT STARTED | Parse initial extension rules with deterministic priority/conflict policy. |
-| 3.2 | Rule evaluation engine | NOT STARTED | Match metadata and report destinations, conflicts and unmatched files. |
-| 3.3 | Dry-run organization | NOT STARTED | Preview moves; detect collisions/path escapes; do not modify input files. |
-| 3.4 | Safe organization | NOT STARTED | Create required folders and move only validated files without overwrites. |
-| 3.5 | Undo and empty-folder handling | NOT STARTED | Stack-backed reversal restores paths; cleanup only verified empty folders. |
+| 3.1 | Extension rule configuration | IMPLEMENTED, NOT FULLY VERIFIED | `5fdd608`; valid route tested. Add dedicated malformed and duplicate-rule cases |
+| 3.2 | Evaluate rules and report matches and conflicts | PARTIALLY IMPLEMENTED | `110b098`; extension matching and conflict reports exist. Confirm what the proposal means by type. Broader type classification and size, name, date and location predicates remain |
+| 3.3 | Read-only preview and destination checks | IMPLEMENTED, NOT FULLY VERIFIED | `7a43fac`; no-mutation path tested. Add assertions for specific rejected destinations and collisions |
+| 3.4 | Create folders and safely move files | IMPLEMENTED, NOT FULLY VERIFIED | `7ba32ce`; Windows-only mutation. Menu confirmation and repeatable sessions verified. An occupied organizer destination lacks a direct regression case |
+| 3.5 | Reverse moves and safely clean empty folders | IMPLEMENTED, NOT FULLY VERIFIED | `0055733`, merge `9451701`; 4.6C adds exclusive journals, validation and archival retry. V1 ambiguity can require inspection. Removal of an eligible empty session-created folder lacks a direct test assertion |
 
-### 3.1 - Rule configuration
-- Phase/subphase: 3 / 3.1.
-- Status: NOT STARTED.
-- Acceptance: Parse initial extension rules with deterministic priority/conflict policy.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: Phase 2 applicable acceptance.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
+## Phase 4 - Storage analysis, duplicate detection and safe recovery
 
-### 3.2 - Rule evaluation engine
-- Phase/subphase: 3 / 3.2.
-- Status: NOT STARTED.
-- Acceptance: Match metadata and report destinations, conflicts and unmatched files.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 3.1.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
+The original Phase 4 sketch assigned candidate grouping, hash verification and
+reporting to 4.1–4.3, safe deletion to 4.4 and regression to 4.5. The actual
+numbered branches are below. Duplicate grouping, byte verification and read-only
+reporting shipped together in 4.4. Recoverable, user-selected file moves
+shipped in 4.5A.
 
-### 3.3 - Dry-run organization
-- Phase/subphase: 3 / 3.3.
-- Status: NOT STARTED.
-- Acceptance: Preview moves; detect collisions/path escapes; do not modify input files.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 3.2.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 3.4 - Safe organization
-- Phase/subphase: 3 / 3.4.
-- Status: NOT STARTED.
-- Acceptance: Create required folders and move only validated files without overwrites.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 3.3.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 3.5 - Undo and empty-folder handling
-- Phase/subphase: 3 / 3.5.
-- Status: NOT STARTED.
-- Acceptance: Stack-backed reversal restores paths; cleanup only verified empty folders.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 3.4.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-## DEVELOPMENT PHASE 4 - Duplicate Detection and Safe Recovery
-
-- Phase status: NOT STARTED.
-- Phase acceptance/evidence: Planned acceptance only; no implementation or test evidence.
-- Dependencies: Applicable previous-phase acceptance.
-- Related commits, learning manuals, known problems and next action: see all five subphase records below.
-
-| ID | Feature | Status | Acceptance criterion |
+| ID | Milestone | Current status | Evidence or remaining gate |
 | --- | --- | --- | --- |
-| 4.1 | Duplicate candidate grouping | NOT STARTED | Group by file size and discard impossible matches. |
-| 4.2 | Hash-based verification | NOT STARTED | Fingerprint candidates then verify bytes, including forced hash collisions. |
-| 4.3 | Duplicate reports | NOT STARTED | Report groups and potential wasted storage without automatic deletion. |
-| 4.4 | Managed safe deletion | NOT STARTED | Preserve original paths; move approved test files to recovery; restore safely. |
-| 4.5 | Recovery and duplicate regression tests | NOT STARTED | Check nonduplicates, collisions, missing records and restores. |
+| 4.1 | Extension storage totals and bounded-heap rankings | IMPLEMENTED AND VERIFIED | `de2a250`; file/folder rankings and tie, overflow and unknown-size cases |
+| 4.2 | Interactive console menu | IMPLEMENTED AND VERIFIED | `73da935`; workflow expanded in 4.6B |
+| 4.3A | Shared CLI and menu dispatcher | IMPLEMENTED AND VERIFIED | `e66ade3`; dispatcher routes both entry points |
+| 4.4 | Whole-file duplicate detection and reporting | IMPLEMENTED AND VERIFIED | `1a28f45`; size buckets, buffered FNV-1a and explicit byte comparison with collision tests |
+| 4.5A | Confirmed quarantine, record listing and restoration | IMPLEMENTED AND VERIFIED | `d6e6354`; Windows round trip and no-overwrite tests. Retention and broader interruption requirements remain open |
+| 4.6A | Explicit buffered byte sizing and scanner merge sort | IMPLEMENTED AND VERIFIED | `8ed754e`; 88 effective Windows passes, 0 failures, 8 skips |
+| 4.6B | Index management, custom filename search and extension search | IMPLEMENTED AND VERIFIED | `3112547`; 100 effective Windows passes, 0 failures, 8 skips |
+| 4.6C | Repeatable organization and safe undo | IMPLEMENTED AND VERIFIED | `49c35fb`; 114 effective Windows passes, 0 failures, 9 skips |
+| 4.7A | Requirements audit and documentation reconciliation | PARTIALLY IMPLEMENTED | Traceable scope mapped. Exhaustive proposal coverage awaits the original document |
 
-### 4.1 - Duplicate candidate grouping
-- Phase/subphase: 4 / 4.1.
-- Status: NOT STARTED.
-- Acceptance: Group by file size and discard impossible matches.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: Phase 3 applicable acceptance.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
+## Phase 5 - File versioning and chunk deduplication
 
-### 4.2 - Hash-based verification
-- Phase/subphase: 4 / 4.2.
-- Status: NOT STARTED.
-- Acceptance: Fingerprint candidates then verify bytes, including forced hash collisions.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 4.1.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 4.3 - Duplicate reports
-- Phase/subphase: 4 / 4.3.
-- Status: NOT STARTED.
-- Acceptance: Report groups and potential wasted storage without automatic deletion.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 4.2.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 4.4 - Managed safe deletion
-- Phase/subphase: 4 / 4.4.
-- Status: NOT STARTED.
-- Acceptance: Preserve original paths; move approved test files to recovery; restore safely.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 4.3.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 4.5 - Recovery and duplicate regression tests
-- Phase/subphase: 4 / 4.5.
-- Status: NOT STARTED.
-- Acceptance: Check nonduplicates, collisions, missing records and restores.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 4.4.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-## DEVELOPMENT PHASE 5 - File Versioning and Chunk Deduplication
-
-- Phase status: NOT STARTED.
-- Phase acceptance/evidence: Planned acceptance only; no implementation or test evidence.
-- Dependencies: Applicable previous-phase acceptance.
-- Related commits, learning manuals, known problems and next action: see all five subphase records below.
-
-| ID | Feature | Status | Acceptance criterion |
+| ID | Milestone | Current status | Acceptance still needed |
 | --- | --- | --- | --- |
-| 5.1 | Version metadata and history | NOT STARTED | Save/list version identifiers and metadata. |
-| 5.2 | Fixed-size chunk storage | NOT STARTED | Persist ordered fixed-size chunks and metadata. |
-| 5.3 | Chunk reuse and reference counting | NOT STARTED | Reuse only byte-verified equal chunks; maintain correct reference counts. |
-| 5.4 | Version reconstruction | NOT STARTED | Reassemble selected versions in order and verify integrity. |
-| 5.5 | Cleanup and version tests | NOT STARTED | Safely reclaim unreferenced chunks; test changed/unchanged/corrupt data. |
+| 5.1 | Version metadata and history | NOT IMPLEMENTED | Save and list versions with stable IDs and persistent metadata |
+| 5.2 | Fixed-size ordered chunk storage | NOT IMPLEMENTED | Persist chunks and record the order, including empty files and a short final block |
+| 5.3 | Byte-verified chunk reuse and reference counting | NOT IMPLEMENTED | Handle hash collisions and preserve reference counts across saves and failures |
+| 5.4 | Version reconstruction | NOT IMPLEMENTED | Reassemble in order, verify integrity and publish safely |
+| 5.5 | Cleanup and version regression | NOT IMPLEMENTED | Safely reclaim unreferenced chunks and test changed, unchanged, failed and corrupt data |
 
-### 5.1 - Version metadata and history
-- Phase/subphase: 5 / 5.1.
-- Status: NOT STARTED.
-- Acceptance: Save/list version identifiers and metadata.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: Phase 4 applicable acceptance.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
+## Phase 6 - Snapshots and system reliability
 
-### 5.2 - Fixed-size chunk storage
-- Phase/subphase: 5 / 5.2.
-- Status: NOT STARTED.
-- Acceptance: Persist ordered fixed-size chunks and metadata.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 5.1.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 5.3 - Chunk reuse and reference counting
-- Phase/subphase: 5 / 5.3.
-- Status: NOT STARTED.
-- Acceptance: Reuse only byte-verified equal chunks; maintain correct reference counts.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 5.2.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 5.4 - Version reconstruction
-- Phase/subphase: 5 / 5.4.
-- Status: NOT STARTED.
-- Acceptance: Reassemble selected versions in order and verify integrity.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 5.3.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 5.5 - Cleanup and version tests
-- Phase/subphase: 5 / 5.5.
-- Status: NOT STARTED.
-- Acceptance: Safely reclaim unreferenced chunks; test changed/unchanged/corrupt data.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 5.4.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-## DEVELOPMENT PHASE 6 - Snapshots and System Reliability
-
-- Phase status: NOT STARTED.
-- Phase acceptance/evidence: Planned acceptance only; no implementation or test evidence.
-- Dependencies: Applicable previous-phase acceptance.
-- Related commits, learning manuals, known problems and next action: see all five subphase records below.
-
-| ID | Feature | Status | Acceptance criterion |
+| ID | Milestone | Current status | Acceptance still needed |
 | --- | --- | --- | --- |
-| 6.1 | Folder snapshot creation | NOT STARTED | Record selected folder structure and file state. |
-| 6.2 | Snapshot comparison | NOT STARTED | Correctly identify added, removed and changed files. |
-| 6.3 | Snapshot restoration | NOT STARTED | Preview and validate restore operations and naming conflicts. |
-| 6.4 | Failure and integrity handling | NOT STARTED | Detect missing references, incomplete operations and corrupt metadata. |
-| 6.5 | Recovery integration tests | NOT STARTED | Execute snapshot restore/failure scenarios and document limits. |
+| 6.1 | Folder snapshot creation | NOT IMPLEMENTED | Capture folder structure and file state via validated version references |
+| 6.2 | Snapshot comparison | NOT IMPLEMENTED | Compare stored snapshots for added, removed and changed paths |
+| 6.3 | Snapshot restoration | NOT IMPLEMENTED | Preview conflicts and safely rebuild files and directories |
+| 6.4 | Snapshot failure and integrity handling | NOT IMPLEMENTED | Detect incomplete publication, missing references and corrupt metadata |
+| 6.5 | Recovery integration testing | NOT IMPLEMENTED | Verify snapshot and version restoration together, including failure cases |
 
-### 6.1 - Folder snapshot creation
-- Phase/subphase: 6 / 6.1.
-- Status: NOT STARTED.
-- Acceptance: Record selected folder structure and file state.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: Phase 5 applicable acceptance.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
+## Phase 7 - Integration, testing, documentation and delivery
 
-### 6.2 - Snapshot comparison
-- Phase/subphase: 6 / 6.2.
-- Status: NOT STARTED.
-- Acceptance: Correctly identify added, removed and changed files.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 6.1.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 6.3 - Snapshot restoration
-- Phase/subphase: 6 / 6.3.
-- Status: NOT STARTED.
-- Acceptance: Preview and validate restore operations and naming conflicts.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 6.2.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 6.4 - Failure and integrity handling
-- Phase/subphase: 6 / 6.4.
-- Status: NOT STARTED.
-- Acceptance: Detect missing references, incomplete operations and corrupt metadata.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 6.3.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 6.5 - Recovery integration tests
-- Phase/subphase: 6 / 6.5.
-- Status: NOT STARTED.
-- Acceptance: Execute snapshot restore/failure scenarios and document limits.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 6.4.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-## DEVELOPMENT PHASE 7 - Integration, Testing, Documentation and Delivery
-
-- Phase status: IN PROGRESS.
-- Phase acceptance/evidence: Early documentation/viva groundwork only; final integration and release are not ready.
-- Dependencies: Applicable previous-phase acceptance.
-- Related commits, learning manuals, known problems and next action: see all five subphase records below.
-
-| ID | Feature | Status | Acceptance criterion |
+| ID | Milestone | Current status | Evidence or remaining gate |
 | --- | --- | --- | --- |
-| 7.1 | Complete regression testing | NOT STARTED | Execute cross-module final regression suite. |
-| 7.2 | Performance and reliability | NOT STARTED | Measure larger controlled folders; report actual time/memory limits. |
-| 7.3 | Technical documentation | IN PROGRESS | Complete build, architecture, tests, learning and proposal comparison. |
-| 7.4 | Academic demonstration and viva | IN PROGRESS | Reproduce a 3-5-minute demonstration and explain algorithms/limits. |
-| 7.5 | Final project release | NOT STARTED | Reproduce final source/build/history and identify unfinished approved scope. |
-
-### 7.1 - Complete regression testing
-- Phase/subphase: 7 / 7.1.
-- Status: NOT STARTED.
-- Acceptance: Execute cross-module final regression suite.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: Phase 6 applicable acceptance.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 7.2 - Performance and reliability
-- Phase/subphase: 7 / 7.2.
-- Status: NOT STARTED.
-- Acceptance: Measure larger controlled folders; report actual time/memory limits.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 7.1.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 7.3 - Technical documentation
-- Phase/subphase: 7 / 7.3.
-- Status: IN PROGRESS.
-- Acceptance: Complete build, architecture, tests, learning and proposal comparison.
-- Test evidence: Early Phase 1 documentation/viva groundwork exists; final-project acceptance is not met.
-- Related commits: a30fa1e, 21c4bf9, 69bb869 support early groundwork; final acceptance has no commit.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 7.2.
-- Known problems: Later implementation, final integration and rehearsal are incomplete.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 7.4 - Academic demonstration and viva
-- Phase/subphase: 7 / 7.4.
-- Status: IN PROGRESS.
-- Acceptance: Reproduce a 3-5-minute demonstration and explain algorithms/limits.
-- Test evidence: Early Phase 1 documentation/viva groundwork exists; final-project acceptance is not met.
-- Related commits: a30fa1e, 21c4bf9, 69bb869 support early groundwork; final acceptance has no commit.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 7.3.
-- Known problems: Later implementation, final integration and rehearsal are incomplete.
-- Next action: Begin after dependencies and the agreed session checkpoint.
-
-### 7.5 - Final project release
-- Phase/subphase: 7 / 7.5.
-- Status: NOT STARTED.
-- Acceptance: Reproduce final source/build/history and identify unfinished approved scope.
-- Test evidence: None; planned work only.
-- Related commits: None for complete acceptance.
-- Learning manual: Not yet available for this subphase.
-- Dependencies: 7.4.
-- Known problems: Not implemented.
-- Next action: Begin after dependencies and the agreed session checkpoint.
+| 7.1 | Final regression across modules | PARTIALLY IMPLEMENTED | Seven current suites exist. Final integration includes future version/snapshot workflows |
+| 7.2 | Performance and reliability evaluation | NOT IMPLEMENTED | Measure time and memory on controlled workloads and test agreed failure cases |
+| 7.3 | Technical documentation | PARTIALLY IMPLEMENTED | Current docs and guides exist. Finish the proposal cross-check and later module documentation |
+| 7.4 | Academic demonstration and viva | PARTIALLY IMPLEMENTED | Disposable demonstrations and viva notes exist. Rehearse the final integrated workflow |
+| 7.5 | Final release | NOT IMPLEMENTED | Complete remaining approved scope and verify a reproducible delivery |
 
 ## Proposal coverage and midterm boundary
 
-The supplied final proposal remains the functional authority. This is a user-space selected-directory tool, not an operating-system filesystem. Required scope maps as follows: scanning/metadata -> Phase 1; persistent index/search/storage -> Phase 2; organization/folder creation/rules/empty folders/undo -> Phase 3; duplicates/deletion/recovery -> Phase 4; versions/chunks/reconstruction -> Phase 5; snapshots/integrity -> Phase 6; verification/documentation/delivery -> Phase 7.
+The historical audit summarized the approved proposal as a user-space tool
+for a selected directory. Its recorded scope includes scanning and metadata,
+persistent indexing and search, storage analysis, rule-based organization and
+undo, duplicate detection and recovery, versioning and chunk reconstruction,
+snapshots and integrity, and final verification and documentation. The
+summary calls out type, size, name, modification date and current location
+as organization criteria. It also flags recovery expiration and interruption
+handling for design clarification. The original proposal was unavailable for
+the Phase 4.7A audit. The matrix preserves those gaps without assuming
+unrecorded requirements. The historical midterm scope focused on Phases 1–3.
+[Historical midterm board](MIDTERM_READINESS.md)
 
-The initial Phase 3 rules use extensions. Full-proposal criteria (type, size, name, modification date and current location) remain required later; they are not silently dropped. Recovery expiration policy and interruption-safe journals need explicit designs before destructive operations. GUI/background watching/cloud synchronization are not added to scope.
+The historical scope kept GUI, background watching and cloud synchronization
+outside the project. The 3 November engineering review referenced
+[IIT Search Engine](https://github.com/RIFAT-x7/iit-search-engine) and
+[CloneScope](https://github.com/raian-x8/SPL_01_BSSE1708) for small interfaces,
+deterministic fixtures and learning-document structure. FolderFlow Guardian's
+algorithms and test evidence are its own.
 
-Custom indexing, heap ranking and undo structures must demonstrate justified academic algorithms. C++ standard filesystem and vectors remain appropriate for scanner plumbing. Hash equality alone never proves duplicate/chunk identity.
+## Next milestone
 
-The primary midterm checkpoint is Phases 1-3, independently from full-project completion. Later phases remain required for final delivery. See [MIDTERM_READINESS.md](MIDTERM_READINESS.md) and [PROGRESS_LOG.md](PROGRESS_LOG.md).
+Begin with Phase 5.1 design and acceptance. Recover the approved proposal to
+confirm scope and unresolved policy, then specify version identity, a version
+manifest, and failure behavior. Define a disposable save/list/reload fixture
+before adding chunk reuse or snapshot features.
 
-## Reference engineering review
-
-Read-only review of Rifat Al Maruf (IIT Search Engine) and Raian Huq (CloneScope) on 3 November 2026. Adopt numbered learning indexes, small module interfaces, deterministic fixtures, focused test executables, explicit limitations and evidence/commit links. Do not transfer their search or clone-detection algorithms into this project. Their reported test counts are not FolderFlow test results.
-
-- https://github.com/RIFAT-x7/iit-search-engine
-- https://github.com/raian-x8/SPL_01_BSSE1708
-
-Legacy docs/progress.md and docs/testing.md are retained as historical records. This roadmap is the master tracker from this checkpoint onward.
+Continue the existing A–E workflow of develop, verify, integrate, smoke check
+and document. Keep C++17, explain core algorithms and integrity assumptions,
+and retain named tests and exact commit evidence.

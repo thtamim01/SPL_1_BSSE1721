@@ -60,6 +60,18 @@
 - Commit/publication reference: pending the tested Windows commit on phase2/2.1-index-data-structures.
 - Next: read learnings/phase2-2.1-file-index.md, run Windows tests, record actual output, commit and push.
 
+## 5 December 2026 — Phase 4.6A core algorithm reconstruction
+
+- At `8ed754e3c677259d4014d6d0e848ed1b83de7d5f`, the default scanner began
+  counting bytes through buffered binary reads. It kept the injectable size
+  reader, scan diagnostics and overflow handling.
+- Replaced library sorting of scan records with stable merge sort using one
+  scratch vector. Path order and associated metadata are preserved.
+- The recorded Windows MSYS2 GCC 16.1.0 run produced 88 effective passes,
+  0 failures and 8 skips, including five newly passing scanner cases. A
+  disposable CLI smoke test checked scan summaries and index compatibility.
+  [Phase 4.6A guide](../learnings/phase4-4.6a-core-algorithm-reconstruction.md)
+
 ## 5 December 2026 — Phase 4.6B interactive index management
 
 - Started from published Phase 4.6A commit `8ed754e3c677259d4014d6d0e848ed1b83de7d5f`.
@@ -79,6 +91,8 @@
   temporary output in disposable copies.
 - Local implementation and verification on `phase4/4.6b-interactive-index-management`.
   See the [Phase 4.6B guide](../learnings/phase4-4.6b-interactive-index-management.md).
+- Published branch checkpoint `3112547cca948253823fd270bcb514a2c3185921` became
+  the Phase 4.6C baseline.
 
 ## 5 December 2026 — Phase 4.6C repeatable organization and safe undo
 
@@ -98,3 +112,18 @@
   junction in place of the journal directory. Verified locally on
   `phase4/4.6c-repeatable-organization-and-undo`.
   See the [Phase 4.6C guide](../learnings/phase4-4.6c-repeatable-organization-and-undo.md).
+- Publication verified `49c35fba13f4f82be7860fb350cadc5f33018123` on the
+  Phase 4.6C branch. Remote `main` stayed at `945170192bee85a950374daa0c28feecb4ebd13c`.
+
+## 13 December 2026 — Phase 4.7A requirements and documentation audit
+
+- Audited the published Phase 4.6C source baseline from
+  `phase4/4.7a-requirements-and-roadmap-reconciliation`. Reconciled milestone
+  statuses with source and test evidence and documented the implemented modules.
+- Mapped recorded requirements in the [requirements traceability matrix](REQUIREMENTS_TRACEABILITY.md).
+  The original approved proposal was unavailable. The historical roadmap
+  summary supports a provisional trace only.
+- The remaining application scope includes broader rules and filters,
+  version history, persistent chunk storage and reconstruction, and snapshots.
+  Recovery policy and final integration/verification remain open.
+- Documentation-only review. The application and tests were not changed or rerun.
