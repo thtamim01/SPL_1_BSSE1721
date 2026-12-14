@@ -147,10 +147,11 @@ algorithms and test evidence are its own.
 
 ## Next milestone
 
-Begin with Phase 5.1 design and acceptance. Recover the approved proposal to
-confirm scope and unresolved policy, then specify version identity, a version
-manifest, and failure behavior. Define a disposable save/list/reload fixture
-before adding chunk reuse or snapshot features.
+The [Phase 5.1 version management design](VERSION_MANAGEMENT_DESIGN.md) specifies
+version identity, manifests, failure behavior and proposed acceptance tests.
+The next implementation milestone is persistent metadata save, list and reload.
+Confirm unresolved scope and policy against the approved proposal when available.
+Chunk storage, reuse and reconstruction remain separate implementation milestones.
 
 Continue the existing A–E workflow of develop, verify, integrate, smoke check
 and document. Keep C++17, explain core algorithms and integrity assumptions,
