@@ -25,6 +25,7 @@ Recorded Linux results and new Windows execution must be identified separately.
 - [Phase 4.6A — Buffered byte sizing and merge sort](phase4-4.6a-core-algorithm-reconstruction.md)
 - [Phase 4.6B — Interactive index management and custom search](phase4-4.6b-interactive-index-management.md)
 - [Phase 4.6C — Repeatable organization and safe undo](phase4-4.6c-repeatable-organization-and-undo.md)
+- [Phase 5.1 — Persistent version metadata](phase5-5.1-persistent-version-metadata.md)
 
 Current references are the [development roadmap](../docs/DEVELOPMENT_ROADMAP.md),
 [requirements traceability matrix](../docs/REQUIREMENTS_TRACEABILITY.md) and

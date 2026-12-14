@@ -218,6 +218,23 @@ public:
 private:
     HANDLE handle_;
 };
+
+fs::path distinctShortPath(const fs::path& directory)
+{
+    const DWORD capacity = GetShortPathNameW(directory.c_str(), nullptr, 0);
+    if (!capacity)
+        throw SkipTest("Windows short-path lookup is unavailable");
+    std::wstring alias(capacity, L'\0');
+    const DWORD length = GetShortPathNameW(directory.c_str(), alias.data(), capacity);
+    if (!length || length >= capacity)
+        throw SkipTest("Windows short-path lookup is unavailable");
+    alias.resize(length);
+    const fs::path shortPath(alias);
+    if (CompareStringOrdinal(shortPath.filename().c_str(), -1, directory.filename().c_str(), -1, TRUE) ==
+        CSTR_EQUAL)
+        throw SkipTest("The disposable volume does not provide an alternate 8.3 name");
+    return shortPath;
+}
 #endif
 
 void expectOutput(const Result& result, const char* expected)
@@ -823,22 +840,53 @@ int main()
         OrganizationFixture fixture;
         fs::create_directory(fixture.history);
         writeFile(fixture.active, "FOLDERFLOW_MOVE_JOURNAL_V1\n");
-        const DWORD capacity = GetShortPathNameW(fixture.history.c_str(), nullptr, 0);
-        if (!capacity)
-            throw SkipTest("Windows short-path lookup is unavailable");
-        std::wstring alias(capacity, L'\0');
-        const DWORD length = GetShortPathNameW(fixture.history.c_str(), alias.data(), capacity);
-        if (!length || length >= capacity)
-            throw SkipTest("Windows short-path lookup is unavailable");
-        alias.resize(length);
-        const fs::path shortPath(alias);
-        if (CompareStringOrdinal(shortPath.filename().c_str(), -1, fixture.history.filename().c_str(), -1, TRUE) ==
-            CSTR_EQUAL)
-            throw SkipTest("The disposable volume does not provide an alternate 8.3 name");
+        const auto shortPath = distinctShortPath(fixture.history);
         check(run({"--scan", shortPath.u8string()}).status == 1 &&
               run({"--quarantine", fixture.folder.u8string(),
                    (shortPath.filename() / "moves.log").u8string()}, "YES\n").status == 1 &&
               fs::exists(fixture.active), "An 8.3 alias exposed a recovery journal");
+    });
+    test("version storage stays protected through a Windows short-name alias", []
+    {
+        Fixture fixture;
+        const auto root = fixture.root.u8string();
+        writeFile(fixture.root / "report.txt", "version source");
+        expectOutput(run({"--version-save", root, "report.txt", "--new"}), "Saved version metadata.");
+        const auto store = fixture.root / ".folderflow-versions";
+        const auto alias = distinctShortPath(store);
+        const auto marker = (alias.filename() / "store.ffv").u8string();
+        check(run({"--scan", alias.u8string()}).status == 1 &&
+              run({"--version-list", alias.u8string()}).status == 1 &&
+              run({"--version-save", root, marker, "--new"}).status == 1 &&
+              run({"--quarantine", root, marker}, "YES\n").status == 1 &&
+              readFile(store / "store.ffv") == "FOLDERFLOW_VERSION_STORE 1\n",
+              "An 8.3 alias exposed version storage");
+    });
+    test("version publication failure preserves existing history and permits retry", []
+    {
+        Fixture fixture;
+        const auto root = fixture.root.u8string();
+        const auto source = fixture.root / "report.txt";
+        const auto store = fixture.root / ".folderflow-versions";
+        const auto history = store / "files" / "0000000000000001";
+        const auto original = history / "0000000000000001.ffv";
+        const auto next = history / "0000000000000002.ffv";
+        writeFile(source, "first capture");
+        expectOutput(run({"--version-save", root, "report.txt", "--new"}),
+                     "File ID: 0000000000000001");
+        const auto old = readFile(original);
+        writeFile(source, "revised capture");
+
+        ArchivePermissionBlock permission(history);
+        const auto failed = run({"--version-save", root, "report.txt", "--file-id", "0000000000000001"});
+        check(failed.status == 2 && failed.errors.find("Could not publish") != std::string::npos &&
+              readFile(original) == old && !fs::exists(next) && !fs::is_empty(store / "staging"),
+              "A failed publication changed committed history or failed to retain the pending file");
+        permission.restore();
+
+        const auto retry = run({"--version-save", root, "report.txt", "--file-id", "0000000000000001"});
+        expectOutput(retry, "Version: 0000000000000002");
+        check(readFile(original) == old && fs::exists(next), "Retry changed a committed version");
     });
 #endif
 

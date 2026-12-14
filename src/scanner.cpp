@@ -16,29 +16,18 @@
 
 namespace folderflow
 {
-namespace
-{
-std::uintmax_t measureFileSizeByReading(const fs::path& path, std::error_code& error)
+std::uintmax_t countBufferedBytes(const BinaryBlockReader& read, std::error_code& error)
 {
     error.clear();
-    std::ifstream file(path, std::ios::binary);
-    if (!file)
-    {
-        error = std::make_error_code(std::errc::io_error);
-        return 0;
-    }
-
     std::array<char, 64 * 1024> buffer;
     std::uintmax_t totalBytes = 0;
     while (true)
     {
-        file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        const auto bytesRead = static_cast<std::uintmax_t>(file.gcount());
-        if (file.bad() || (file.fail() && !file.eof()))
-        {
-            error = std::make_error_code(std::errc::io_error);
+        const auto bytesRead = read(buffer.data(), buffer.size(), error);
+        if (error)
             return 0;
-        }
+        if (bytesRead == 0)
+            return totalBytes;
         if (bytesRead > std::numeric_limits<std::uintmax_t>::max() - totalBytes)
         {
             error = std::make_error_code(std::errc::value_too_large);
@@ -46,10 +35,28 @@ std::uintmax_t measureFileSizeByReading(const fs::path& path, std::error_code& e
         }
 
         totalBytes += bytesRead;
-        // Include a short final block before returning the complete count.
-        if (file.eof())
-            return totalBytes;
     }
+}
+
+namespace
+{
+std::uintmax_t measureFileSizeByReading(const fs::path& path, std::error_code& error)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+    {
+        error = std::make_error_code(std::errc::io_error);
+        return 0;
+    }
+    return countBufferedBytes([&](char* buffer, std::size_t size, std::error_code& readError)
+    {
+        if (file.eof())
+            return std::size_t{0};
+        file.read(buffer, static_cast<std::streamsize>(size));
+        if (file.bad() || (file.fail() && !file.eof()))
+            readError = std::make_error_code(std::errc::io_error);
+        return static_cast<std::size_t>(file.gcount());
+    }, error);
 }
 
 void mergeEntries(std::vector<FileMetadata>& entries, std::vector<FileMetadata>& buffer,
@@ -159,7 +166,7 @@ ScanResult FileScanner::scan(const fs::path& selectedRoot) const
     }
     if (hasProtectedComponent(result.root))
     {
-        report(".", "root", "Internal Git, quarantine and undo directories are excluded.");
+        report(".", "root", "Internal Git, quarantine, undo and version directories are excluded.");
         return result;
     }
     const auto rootStatus = fs::symlink_status(result.root, error);

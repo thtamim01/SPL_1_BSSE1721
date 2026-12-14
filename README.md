@@ -5,12 +5,12 @@ SPL-1 at IIT, University of Dhaka.
 Student: Md. Tasnimul Hasan Tamim (BSSE1721).
 C++17; primary platform: Windows, VS Code, MSYS2 GCC/G++.
 
-## Current capabilities through Phase 4.6C
+## Current capabilities through Phase 5.1
 
 - Scan a selected folder and report relative paths, entry kinds, file extensions,
   byte lengths, modification metadata and logical totals. The scanner excludes
-  `.git`, `.folderflow-quarantine` and `.folderflow-undo`, skips links and
-  non-regular entries, and reports incomplete results.
+  `.git`, `.folderflow-quarantine`, `.folderflow-undo` and `.folderflow-versions`,
+  skips links and non-regular entries, and reports incomplete results.
 - Analyze a live folder by extension, measured bytes and its largest files and
   folder subtrees.
 - Create, load, refresh and compare saved V1 metadata indexes. Search by
@@ -19,12 +19,13 @@ C++17; primary platform: Windows, VS Code, MSYS2 GCC/G++.
   files without overwriting, undo the active session and keep its journal history.
 - Report byte-verified whole-file duplicates without changing files.
   Quarantine or restore a selected file separately with confirmation.
+- Save and reload metadata-only file histories on local Windows NTFS.
 
     .\build\folderflow.exe --analyze-storage "C:\Path\To\Folder" 5
 
 See [Storage analysis](learnings/phase4-4.1-storage-analysis.md) for its demo
-and algorithm. Broader metadata rules and search filters, version history,
-fixed-size chunk storage and reuse, file reconstruction, and folder snapshot
+and algorithm. Broader metadata rules and search filters, fixed-size chunk
+storage and reuse, file reconstruction, and folder snapshot
 creation, comparison and restoration remain open. Duplicate reporting does
 not store chunks or reclaim disk space.
 
@@ -101,10 +102,29 @@ Relative output paths use forward slashes.
 Expected: 2 files, 2 folders, 1500000 bytes, 1500.00 KB, 1.50 MB.
 The fixture is uniquely created under TEMP; no personal files are modified.
 
+## Persistent version metadata on Windows
+
+Use a local NTFS folder and a source path relative to that folder. Start a
+history with `--new`. To add a version after editing, renaming or moving a file
+within that root, pass the file's printed ID explicitly with `--file-id`.
+A different file at an old path can start a separate history with `--new`.
+
+```text
+folderflow --version-save <root> <relative-file> --new
+folderflow --version-save <root> <relative-file> --file-id <id>
+folderflow --version-list <root> [--file-id <id> | --path <relative-file>]
+folderflow --version-show <root> <file-id> <version-number>
+```
+
+The protected `.folderflow-versions` directory holds metadata only, including
+the original path, filename, counted bytes, and Windows FILETIME. All saved
+records, including records for empty files, are non-restorable. There is no
+file-content backup in Phase 5.1. [Disposable demo and implementation guide](learnings/phase5-5.1-persistent-version-metadata.md)
+
 ## Verification boundaries
 
-The latest recorded Windows regression at Phase 4.6C had **114 effective
-passes, 0 failures and 9 skips**. The [Phase 4.6C guide](learnings/phase4-4.6c-repeatable-organization-and-undo.md#windows-verification)
+The Phase 5.1 Windows regression had **129 effective passes, 0 failures and
+9 skips**. The [Phase 5.1 guide](learnings/phase5-5.1-persistent-version-metadata.md#windows-verification)
 describes the skipped fixtures. [Earlier Linux scanner evidence](docs/evidence/phase1-1.5-linux.txt)
 covers its own checkpoint.
 
@@ -114,8 +134,8 @@ checks the selected root's resolved location for protected data. An ordinary
 selected root can still have a linked ancestor.
 The read-only scanner is not an atomic snapshot or protection against hostile
 concurrent path replacement. Sizes are per-path logical lengths, not physical
-allocation and hard links may count data multiple times. Saved modification
-times are filesystem-clock values with no cross-platform time format. Quarantine
+allocation and hard links may count data multiple times. Saved indexes use
+filesystem-clock values with no cross-platform time format. Quarantine
 needs the original parent directory for restoration and checks payload size.
 Recovery journals can require manual inspection after interruption. No benchmark
 or crash-atomic recovery result is claimed.

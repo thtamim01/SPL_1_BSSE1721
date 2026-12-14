@@ -127,3 +127,30 @@
   version history, persistent chunk storage and reconstruction, and snapshots.
   Recovery policy and final integration/verification remain open.
 - Documentation-only review. The application and tests were not changed or rerun.
+
+## 15 December 2026 — Phase 5.1 persistent version metadata
+
+- Started implementation from the approved design commit
+  `3c7e956e2c83ddfa7284380686624ad9db0fbe00` on
+  `phase5/5.1-persistent-version-metadata`.
+- Added persistent metadata-only save, list and show on Windows NTFS.
+  Histories require explicit selection, and original paths remain recorded
+  across renames. The scanner's buffered byte counter is reused through the
+  version source handle, and no payload bytes are retained.
+- Publish checksummed V1 manifests without replacing earlier records. The
+  catalog is rebuilt from final names under an exclusive store lock.
+  Interrupted staging files are excluded from history, and internal version
+  storage is protected from ordinary file workflows.
+- Built with MSYS2 GCC 16.1.0 and ran all eight suites. The Windows result
+  was 127 effective passes, 0 failures and 9 skips, including 13 new
+  passing cases. The duplicate runner's skipped symlink counts once as a skip.
+- A disposable run created a history, saved a later version after a rename,
+  created a second ID for a reused path, and loaded both histories from new
+  processes. The recorded versions are non-restorable. Chunk storage and
+  restoration remain future milestones.
+  [Implementation guide](../learnings/phase5-5.1-persistent-version-metadata.md)
+- The final implementation audit moved source validation and opening ahead
+  of store initialization. The source handle stays open through publication.
+  Added coverage for missing and write-locked sources and for a checksum
+  mismatch in an otherwise valid manifest. The Windows rerun recorded 129
+  effective passes, 0 failures and 9 skips.

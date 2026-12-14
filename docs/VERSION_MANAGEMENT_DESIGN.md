@@ -7,13 +7,14 @@ and makes design choices explicit for review. [Requirements traceability](REQUIR
 
 ## Scope and implementation sequence
 
-This document specifies proposed behavior. The current application remains at
-the Phase 4.6C feature checkpoint.
+This document retains the reviewed design and describes later planned behavior.
+The Phase 5.1 implementation is documented in the
+[persistent version metadata guide](../learnings/phase5-5.1-persistent-version-metadata.md).
 
 | Milestone | Deliverable and exit condition |
 | --- | --- |
 | **5.1 design, this milestone** | Agree on identities, format, failure boundaries and acceptance cases. |
-| **5.1 implementation, next** | Create and open a protected store. Save a file's metadata under a stable ID, append later versions, and list or load the records in a fresh process. These versions are labelled metadata-only. |
+| **5.1 implementation** | Create and open a protected store. Save a file's metadata under a stable ID, append later versions, and list or load the records in a fresh process. These versions are labelled metadata-only. |
 | **5.2 ordered chunk storage** | New captures write distinct raw chunks and an ordered manifest, including empty input and the final short chunk. A validator checks manifests and payloads. |
 | **5.3 verified reuse and reference counts** | Group candidate chunks by length and fingerprint, verify bytes before reuse, and derive reference counts from live manifests. |
 | **5.4 reconstruction and restore** | Reconstruct one content-bearing version, check its length and fingerprints, and publish at a free, validated output path. |
@@ -96,13 +97,17 @@ Use these path rules for the first Windows implementation.
    input for an existing file can be resolved at capture. Historical path
    lookup uses stored long names, including after a file has moved.
 4. For capture, open an ordinary file with a handle that denies write and
-   delete sharing. Read size and time from that handle. In 5.1 these are
-   metadata observations, and no payload is read. From 5.2, stream bytes
-   from that same handle, require the count to equal the observed size, and
-   recheck size and time after streaming. Abort on access failure or a
-   detected change. These checks reduce races with ordinary writers. They do
-   not make a filesystem snapshot or defend against hostile concurrent path
-   replacement.
+   delete sharing. Validate the source handle and its resolved path before
+   creating a store, and retain the handle through manifest publication.
+   Read expected size and time from that handle. The 5.1 implementation uses
+   the scanner's buffered byte counter on the same handle
+   and discards each block after counting. It checks the result against the
+   observed size and rechecks size and time. Phase 5.2 adds persistent content
+   capture from that same handle. Abort on access failure or a detected
+   change. The sharing restrictions reduce races with ordinary writers.
+   Attribute changes are not all subject to those restrictions. Metadata
+   reflects capture. The checks do not provide a filesystem snapshot or defend
+   against hostile concurrent path replacement.
 
 Use Windows filesystem APIs only for facts and operations that portable
 C++17 does not supply, including resolved paths, open sharing and safe
@@ -261,7 +266,8 @@ save(root, sourcePath, requestedFileId):
     choose an explicit existing history or reserve a new file ID
     open the checked source; capture canonical path, name, size and modification time
     allocate next version number
-    if running 5.1: construct a METADATA_ONLY manifest
+    if running 5.1: count bytes in transient buffers and validate the source metadata
+                    construct a METADATA_ONLY manifest
     if capturing contents from 5.2 onward:
         for each chunk read to EOF, aborting on a read error or if bytes exceed saved size:
             update whole-file fingerprint

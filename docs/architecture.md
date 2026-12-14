@@ -1,6 +1,6 @@
 # FolderFlow Guardian architecture
 
-Source checkpoint `49c35fb` through Phase 4.6C. The application is a C++17
+Current feature checkpoint includes Phase 5.1 metadata-only history. The application is a C++17
 console tool for one selected root at a time. Windows is the primary verified
 platform. See the [traceability matrix](REQUIREMENTS_TRACEABILITY.md) for test
 coverage and open requirements.
@@ -29,6 +29,7 @@ flowchart TD
     Undo --> Journal
     Dispatch --> Search["Read and search a saved V1 index"]
     Dispatch --> Quarantine["Quarantine, list and restore by recovery ID"]
+    Dispatch --> Versions["Save, list and show metadata-only versions"]
 ```
 
 The diagram shows data dependencies. Storage, duplicate detection, and index
@@ -66,8 +67,8 @@ quarantine, and loading or searching an existing index do not require a scan.
   comparisons. Extension search looks up an ASCII-normalized bucket. Saved
   index comparison checks relative path, optional size and clock tick values
   and suppresses the comparison when the live scan reports an issue.
-- **File safety.** Ordinary scanning excludes `.git`, `.folderflow-quarantine`
-  and `.folderflow-undo`. Windows skips reparse points and checks resolved
+- **File safety.** Ordinary scanning excludes `.git`, `.folderflow-quarantine`,
+  `.folderflow-undo` and `.folderflow-versions`. Windows skips reparse points and checks resolved
   locations for protected aliases. Path validation and native no-overwrite
   operations reduce accidental data loss. The code does not provide an atomic
   filesystem view or protection against hostile concurrent mutation.
@@ -82,8 +83,9 @@ quarantine, and loading or searching an existing index do not require a scan.
 | User-chosen V1 index | `FOLDERFLOW_INDEX 1` with quoted relative regular-file paths and extensions, optional byte lengths and filesystem clock ticks. Create and refresh use a temporary, validated index outside the source tree. Create refuses overwrite. Refresh requires confirmation. | A metadata inventory with no root identity, payload bytes, directory manifest or portable timestamp contract. A same-size edit with unchanged modification time can escape comparison. |
 | `.folderflow-undo/moves.log` and `moves-N.log` | Exclusive active `FOLDERFLOW_MOVE_JOURNAL_V1` file. Undo parses recorded moves to a vector, restores from its end, and records each restore before popping it. A completed session is archived without replacing earlier logs. | Only the active session is replayed. A V1 record tracks paths and outcomes. Crash ambiguity may require inspection. Cleanup tries only recorded session-created empty folders. |
 | `.folderflow-quarantine/<id>/record.txt` and `payload` | `FOLDERFLOW_QUARANTINE_V1` stores the original path, stored path, size and status. The payload is the whole moved file. Restoration checks the record, size, parent path and destination. | A path/size sanity check with no content integrity proof. Windows and supported Linux filesystems have no-replace move implementations. Crash-atomic recovery and a retention policy are open. |
+| `.folderflow-versions/files/<file-id>/<version>.ffv` | `FOLDERFLOW_VERSION 1` saves a metadata-only version under a root-local file ID. An ordered catalog is rebuilt from checksummed manifests under an exclusive store lock. `version_store.cpp` publishes staging records without replacement. | Local Windows NTFS. Transient reads count bytes. No payload is stored, so every Phase 5.1 version is non-restorable. |
 
-Version history, persistent chunks and reference tracking, file reconstruction,
+Persistent chunks and reference tracking, file reconstruction,
 and folder snapshots have no implementation at this checkpoint. The scanner
 and duplicate detector use transient read buffers. The saved index, undo
 archives, and quarantine payloads have the distinct roles described above.
@@ -92,7 +94,8 @@ archives, and quarantine payloads have the distinct roles described above.
 
 [build.ps1](../scripts/build.ps1) compiles the application with C++17 and
 warnings enabled. [test.ps1](../scripts/test.ps1) builds and runs the scanner,
-file index, storage, menu, dispatcher, duplicate, and quarantine suites.
+file index, storage, menu, dispatcher, duplicate, and quarantine suites, then
+runs the version metadata integration suite against separate CLI invocations.
 Failures stop the script. Tests inject scanner size errors and hash collisions,
 script console input, and use disposable folders. Historical Linux and
 Windows evidence, current test coverage, and remaining native fixture gaps are

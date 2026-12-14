@@ -16,6 +16,8 @@
 #include "duplicate_detector.hpp"
 #include "quarantine.hpp"
 #include "organization.hpp"
+#include "protected_paths.hpp"
+#include "version_store.hpp"
 #include <cctype>
 #include <charconv>
 #include <istream>
@@ -28,10 +30,22 @@ namespace folderflow
 {
 namespace
 {
+bool ordinaryInput(const fs::path& path, std::ostream& errors)
+{
+    std::error_code error;
+    if (!isProtectedLocation(path, error) && !error)
+        return true;
+    errors << "The specified file is protected or its location could not be verified.\n";
+    return false;
+}
+
 int runCommand(int argc, const char* const argv[], std::istream& consoleInput,
                std::ostream& consoleOutput, std::ostream& consoleErrors)
 {
     const std::string command = argv[1];
+
+    if (command == "--version-save" || command == "--version-list" || command == "--version-show")
+        return runVersionCommand(argc, argv, consoleOutput, consoleErrors);
 
     if (command == "--quarantine" || command == "--restore-quarantine")
     {
@@ -120,7 +134,10 @@ int runCommand(int argc, const char* const argv[], std::istream& consoleInput,
     if ((command == "--evaluate-rules" || command == "--dry-run" || command == "--organize") &&
     argc == 4)
     {
-        const auto config = loadExtensionRules(fs::u8path(argv[3]));
+        const auto rulesPath = fs::u8path(argv[3]);
+        if (!ordinaryInput(rulesPath, consoleErrors))
+            return 1;
+        const auto config = loadExtensionRules(rulesPath);
         if (!config.error.empty())
         {
             consoleErrors << config.error << '\n';
@@ -252,8 +269,10 @@ int runCommand(int argc, const char* const argv[], std::istream& consoleInput,
     }
     if (command == "--check-rules" && argc == 3)
     {
-         const auto result =
-            folderflow::loadExtensionRules(std::filesystem::u8path(argv[2]));
+         const auto rulesPath = fs::u8path(argv[2]);
+         if (!ordinaryInput(rulesPath, consoleErrors))
+            return 1;
+         const auto result = loadExtensionRules(rulesPath);
 
         if (!result.error.empty())
          {
@@ -276,7 +295,8 @@ int runCommand(int argc, const char* const argv[], std::istream& consoleInput,
             const auto folder = fs::u8path(argv[2]);
             const auto indexPath = fs::u8path(argv[3]);
             if (command == "--check-index")
-                return compareSavedIndex(folder, indexPath, consoleOutput, consoleErrors);
+                return ordinaryInput(indexPath, consoleErrors)
+                    ? compareSavedIndex(folder, indexPath, consoleOutput, consoleErrors) : 1;
             return writeSavedIndex(folder, indexPath, command == "--refresh-index",
                                    consoleInput, consoleOutput, consoleErrors);
         }
@@ -289,7 +309,10 @@ int runCommand(int argc, const char* const argv[], std::istream& consoleInput,
 
     if (command == "--load-index" && argc == 3)
     {
-        if (!index.loadFromFile(fs::u8path(argv[2])))
+        const auto indexPath = fs::u8path(argv[2]);
+        if (!ordinaryInput(indexPath, consoleErrors))
+            return 1;
+        if (!index.loadFromFile(indexPath))
         {
             consoleErrors << "Could not load the index.\n";
             return 1;
@@ -311,7 +334,10 @@ int runCommand(int argc, const char* const argv[], std::istream& consoleInput,
         }
         try
         {
-            if (!index.loadFromFile(fs::u8path(argv[2])))
+            const auto indexPath = fs::u8path(argv[2]);
+            if (!ordinaryInput(indexPath, consoleErrors))
+                return 1;
+            if (!index.loadFromFile(indexPath))
             {
                 consoleErrors << "Could not load the index.\n";
                 return 1;
@@ -335,7 +361,10 @@ int runCommand(int argc, const char* const argv[], std::istream& consoleInput,
         if (command == "--index-summary" && argc == 3)
     {
         folderflow::FileIndex summaryIndex;
-        if (!summaryIndex.loadFromFile(fs::u8path(argv[2])))
+        const auto indexPath = fs::u8path(argv[2]);
+        if (!ordinaryInput(indexPath, consoleErrors))
+            return 1;
+        if (!summaryIndex.loadFromFile(indexPath))
         {
             consoleErrors << "Could not load the index.\n";
             return 1;
@@ -360,6 +389,9 @@ int runCommand(int argc, const char* const argv[], std::istream& consoleInput,
               << "  folderflow --find-extension <index-file> <extension>\n"
               << "  folderflow --index-summary <index-file>\n"
               << "  folderflow --check-rules <config-file>\n"
+              << "  folderflow --version-save <root> <relative-file> (--new | --file-id <id>)\n"
+              << "  folderflow --version-list <root> [--file-id <id> | --path <relative-file>]\n"
+              << "  folderflow --version-show <root> <file-id> <version-number>\n"
               << "  folderflow --evaluate-rules <folder> <config-file>\n"
               << "  folderflow --dry-run <folder> <config-file>\n"
               << "  folderflow --organize <folder> <config-file>\n"

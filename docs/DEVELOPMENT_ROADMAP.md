@@ -98,7 +98,7 @@ shipped in 4.5A.
 
 | ID | Milestone | Current status | Acceptance still needed |
 | --- | --- | --- | --- |
-| 5.1 | Version metadata and history | NOT IMPLEMENTED | Save and list versions with stable IDs and persistent metadata |
+| 5.1 | Version metadata and history | IMPLEMENTED AND VERIFIED | Windows NTFS save, list and show with persistent metadata-only manifests. Separate processes, no-replacement failure, and protected storage covered by tests |
 | 5.2 | Fixed-size ordered chunk storage | NOT IMPLEMENTED | Persist chunks and record the order, including empty files and a short final block |
 | 5.3 | Byte-verified chunk reuse and reference counting | NOT IMPLEMENTED | Handle hash collisions and preserve reference counts across saves and failures |
 | 5.4 | Version reconstruction | NOT IMPLEMENTED | Reassemble in order, verify integrity and publish safely |
@@ -118,7 +118,7 @@ shipped in 4.5A.
 
 | ID | Milestone | Current status | Evidence or remaining gate |
 | --- | --- | --- | --- |
-| 7.1 | Final regression across modules | PARTIALLY IMPLEMENTED | Seven current suites exist. Final integration includes future version/snapshot workflows |
+| 7.1 | Final regression across modules | PARTIALLY IMPLEMENTED | Seven C++ suites and a Windows version metadata integration suite exist. Final integration includes future content and snapshot workflows |
 | 7.2 | Performance and reliability evaluation | NOT IMPLEMENTED | Measure time and memory on controlled workloads and test agreed failure cases |
 | 7.3 | Technical documentation | PARTIALLY IMPLEMENTED | Current docs and guides exist. Finish the proposal cross-check and later module documentation |
 | 7.4 | Academic demonstration and viva | PARTIALLY IMPLEMENTED | Disposable demonstrations and viva notes exist. Rehearse the final integrated workflow |
@@ -149,7 +149,8 @@ algorithms and test evidence are its own.
 
 The [Phase 5.1 version management design](VERSION_MANAGEMENT_DESIGN.md) specifies
 version identity, manifests, failure behavior and proposed acceptance tests.
-The next implementation milestone is persistent metadata save, list and reload.
+Phase 5.1 implements persistent metadata save, list and reload. Phase 5.2
+adds ordered chunk storage for new content-bearing versions.
 Confirm unresolved scope and policy against the approved proposal when available.
 Chunk storage, reuse and reconstruction remain separate implementation milestones.
 

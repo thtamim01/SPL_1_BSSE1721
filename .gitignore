@@ -15,3 +15,6 @@ obj/
 # Temporary files
 *.tmp
 *.log
+
+# Local version stores
+.folderflow-versions/

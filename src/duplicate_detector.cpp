@@ -1,5 +1,6 @@
 #include "duplicate_detector.hpp"
 
+#include "fnv1a.hpp"
 #include "scanner.hpp"
 
 #include <array>
@@ -72,7 +73,7 @@ bool hashFile(const ScanResult& scan, const FileMetadata& entry, std::uint64_t& 
         return false;
     std::array<char, bufferSize> buffer{};
     std::uintmax_t count = 0;
-    hash = 14695981039346656037ULL;
+    hash = fnv1aOffset;
     while (stream)
     {
         stream.read(buffer.data(), buffer.size());
@@ -80,11 +81,7 @@ bool hashFile(const ScanResult& scan, const FileMetadata& entry, std::uint64_t& 
         if (stream.bad() || (stream.fail() && !stream.eof()))
             return false;
         count += static_cast<std::uintmax_t>(read);
-        for (std::streamsize i = 0; i < read; ++i)
-        {
-            hash ^= static_cast<unsigned char>(buffer[static_cast<std::size_t>(i)]);
-            hash *= 1099511628211ULL;
-        }
+        hash = appendFnv1a(hash, {buffer.data(), static_cast<std::size_t>(read)});
     }
     return count == *entry.sizeBytes && stableFile(scan, entry);
 }

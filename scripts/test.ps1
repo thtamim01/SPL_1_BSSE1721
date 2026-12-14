@@ -51,7 +51,8 @@ $cliExecutable = Join-Path (Join-Path $projectRoot "build") "cli_dispatcher_test
 $cliSources = @("tests/cli_dispatcher_tests.cpp", "src/cli_dispatcher.cpp", "src/menu.cpp",
                 "src/application.cpp", "src/scanner.cpp", "src/file_index.cpp", "src/index_management.cpp",
                 "src/rule_config.cpp", "src/organization.cpp", "src/storage_analyzer.cpp",
-                "src/duplicate_detector.cpp", "src/quarantine.cpp", "src/protected_paths.cpp") | ForEach-Object {
+                "src/duplicate_detector.cpp", "src/quarantine.cpp", "src/protected_paths.cpp",
+                "src/version_store.cpp") | ForEach-Object {
     Join-Path $projectRoot $_
 }
 & $Compiler -std=c++17 -Wall -Wextra -Wpedantic @cliSources -o $cliExecutable
@@ -74,3 +75,7 @@ $quarantineSources = @("tests/quarantine_tests.cpp", "src/quarantine.cpp",
 if ($LASTEXITCODE -ne 0) { throw "Quarantine test build failed." }
 & $quarantineExecutable
 if ($LASTEXITCODE -ne 0) { throw "Quarantine tests failed." }
+
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $projectRoot "tests/version_metadata_tests.ps1") `
+    -Executable (Join-Path $projectRoot "build/folderflow.exe")
+if ($LASTEXITCODE -ne 0) { throw "Version metadata integration tests failed." }

@@ -89,3 +89,13 @@ permits creating them. The real dispatcher tests also cover CLI and menu
 confirmation, cancellation, listing, restoration and command compatibility.
 No test uses personal files. Read reported PASS, FAIL and SKIP counts separately.
 See the [Windows verification guide](../learnings/phase4-4.5a-safe-quarantine.md#try-it-in-windows-powershell).
+
+## Phase 5.1 version metadata
+
+`scripts/test.ps1` runs `version_metadata_tests.ps1` against the freshly built
+executable on local Windows NTFS. Each command is a separate process. The
+suite checks exact manifest bytes, reload, explicit rename continuation, path
+reuse, empty records, invalid and exhausted IDs, malformed records, staging,
+locks, and protection across ordinary workflows. Two dispatcher cases also
+exercise Windows 8.3 aliases and failed publication followed by retry.
+[Recorded Windows evidence](../learnings/phase5-5.1-persistent-version-metadata.md#windows-verification)

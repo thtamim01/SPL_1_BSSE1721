@@ -1,0 +1,852 @@
+#include "version_store.hpp"
+
+#include <ostream>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include "fnv1a.hpp"
+#include "protected_paths.hpp"
+#include "scanner.hpp"
+
+#include <algorithm>
+#include <array>
+#include <climits>
+#include <cstdint>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <optional>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#endif
+
+namespace folderflow
+{
+#ifdef _WIN32
+namespace
+{
+namespace fs = std::filesystem;
+using Id = std::uint64_t;
+constexpr std::string_view storeHeader = "FOLDERFLOW_VERSION_STORE 1\n";
+constexpr std::string_view manifestHeader = "FOLDERFLOW_VERSION 1";
+constexpr std::size_t manifestLimit = 32767 * 4 + 4096;
+
+enum class PathKind { missing, directory, file, unsafe };
+
+class Handle
+{
+public:
+    explicit Handle(HANDLE value = INVALID_HANDLE_VALUE) : value_(value) {}
+    ~Handle() { close(); }
+    Handle(const Handle&) = delete;
+    Handle& operator=(const Handle&) = delete;
+    Handle(Handle&& other) noexcept
+        : value_(std::exchange(other.value_, INVALID_HANDLE_VALUE)) {}
+    Handle& operator=(Handle&& other) noexcept
+    {
+        if (this != &other)
+        {
+            close();
+            value_ = std::exchange(other.value_, INVALID_HANDLE_VALUE);
+        }
+        return *this;
+    }
+
+    explicit operator bool() const { return value_ != INVALID_HANDLE_VALUE; }
+    HANDLE get() const { return value_; }
+    bool close()
+    {
+        return !*this || CloseHandle(std::exchange(value_, INVALID_HANDLE_VALUE));
+    }
+
+private:
+    HANDLE value_;
+};
+
+PathKind pathKind(const fs::path& path)
+{
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES)
+    {
+        const DWORD error = GetLastError();
+        return (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+                   ? PathKind::missing : PathKind::unsafe;
+    }
+    if (attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE))
+        return PathKind::unsafe;
+    return (attributes & FILE_ATTRIBUTE_DIRECTORY) ? PathKind::directory : PathKind::file;
+}
+
+bool fileInformation(const Handle& handle, BY_HANDLE_FILE_INFORMATION& info, bool internal = false)
+{
+    return handle && GetFileType(handle.get()) == FILE_TYPE_DISK &&
+           GetFileInformationByHandle(handle.get(), &info) &&
+           !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT |
+                                      FILE_ATTRIBUTE_DEVICE)) &&
+           (!internal || info.nNumberOfLinks == 1);
+}
+
+fs::path finalPath(const Handle& handle, DWORD volumeFormat)
+{
+    const DWORD flags = FILE_NAME_NORMALIZED | volumeFormat;
+    const DWORD capacity = GetFinalPathNameByHandleW(handle.get(), nullptr, 0, flags);
+    if (capacity == 0)
+        return {};
+    std::wstring path(capacity, L'\0');
+    const DWORD length = GetFinalPathNameByHandleW(handle.get(), path.data(), capacity, flags);
+    if (length == 0 || length >= capacity)
+        return {};
+    path.resize(length);
+    return fs::path(path);
+}
+
+std::optional<fs::path> utf8Path(std::string_view bytes)
+{
+    if (bytes.empty() || bytes.size() > INT_MAX || bytes.find('\0') != bytes.npos)
+        return {};
+    const auto length = static_cast<int>(bytes.size());
+    const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(),
+                                          length, nullptr, 0);
+    if (count == 0)
+        return {};
+    std::wstring decoded(count, L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(),
+                            length, decoded.data(), count) != count)
+        return {};
+    return fs::path(decoded);
+}
+
+std::optional<fs::path> relativePath(std::string_view bytes, bool stored = false)
+{
+    if (bytes.empty() || (stored && bytes.find('\\') != bytes.npos))
+        return {};
+    fs::path relative;
+    while (true)
+    {
+        const auto separator = bytes.find_first_of("/\\");
+        const auto part = utf8Path(bytes.substr(0, separator));
+        if (!part || part->has_root_path() || part->has_parent_path() ||
+            !isOrdinaryPathComponent(*part) || isProtectedName(*part))
+            return {};
+        relative /= *part;
+        if (separator == bytes.npos)
+            return relative;
+        bytes.remove_prefix(separator + 1);
+    }
+}
+
+struct Root
+{
+    fs::path path;
+    fs::path volumePath;
+};
+
+std::optional<Root> resolveRoot(const fs::path& input)
+{
+    if (input.empty() || (input.has_root_path() && !input.is_absolute()))
+        return {};
+    const auto absolute = input.is_absolute() ? input : fs::current_path() / input;
+    auto directory = absolute.root_path();
+    const auto drive = directory.root_name().native();
+    if (drive.size() != 2 || drive[1] != L':' ||
+        GetDriveTypeW(directory.c_str()) != DRIVE_FIXED || pathKind(directory) != PathKind::directory)
+        return {};
+
+    for (const auto& part : absolute.relative_path())
+    {
+        if (part.empty() || part == ".")
+            continue;
+        if (part == "..")
+        {
+            if (directory != absolute.root_path())
+                directory = directory.parent_path();
+            continue;
+        }
+        directory /= part;
+        if (!isOrdinaryPathComponent(part) || isProtectedName(part) ||
+            pathKind(directory) != PathKind::directory)
+            return {};
+    }
+    const Handle handle(CreateFileW(directory.c_str(), FILE_READ_ATTRIBUTES,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   nullptr, OPEN_EXISTING,
+                                   FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
+    wchar_t system[16]{};
+    if (!handle || !GetFileInformationByHandle(handle.get(), &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        !GetVolumeInformationByHandleW(handle.get(), nullptr, 0, nullptr, nullptr, nullptr, system, 16) ||
+        std::wstring_view(system) != L"NTFS")
+        return {};
+
+    const auto resolved = finalPath(handle, VOLUME_NAME_DOS);
+    auto volumePath = finalPath(handle, VOLUME_NAME_GUID);
+    const auto& dos = resolved.native();
+    if (dos.size() < 7 || dos.compare(0, 4, LR"(\\?\)") != 0 || dos[5] != L':' ||
+        volumePath.empty() || hasProtectedComponent(resolved))
+        return {};
+    if (volumePath.has_relative_path() && volumePath.filename().empty())
+        volumePath = volumePath.parent_path();
+    return Root{fs::path(dos.substr(4)), volumePath};
+}
+
+std::optional<fs::path> sourcePath(const Root& root, const fs::path& relative)
+{
+    auto current = root.path;
+    for (auto it = relative.begin(); it != relative.end(); ++it)
+    {
+        current /= *it;
+        if (pathKind(current) != (std::next(it) == relative.end() ? PathKind::file : PathKind::directory))
+            return {};
+    }
+    return current;
+}
+
+std::optional<fs::path> capturedPath(const Root& root, const Handle& source)
+{
+    const auto target = finalPath(source, VOLUME_NAME_GUID);
+    if (target.empty() || hasProtectedComponent(target))
+        return {};
+    const auto match = std::mismatch(root.volumePath.begin(), root.volumePath.end(),
+                                     target.begin(), target.end());
+    if (match.first != root.volumePath.end() || match.second == target.end())
+        return {};
+    fs::path relative;
+    for (auto part = match.second; part != target.end(); ++part)
+        relative /= *part;
+    return relativePath(relative.generic_u8string(), true);
+}
+
+bool parseNumber(std::string_view token, unsigned base, std::uint64_t& result)
+{
+    if (token.empty() || (base == 16 && token.size() != 16))
+        return false;
+    result = 0;
+    for (char ch : token)
+    {
+        unsigned digit;
+        if (ch >= '0' && ch <= '9')
+            digit = static_cast<unsigned>(ch - '0');
+        else if (base == 16 && ch >= 'a' && ch <= 'f')
+            digit = static_cast<unsigned>(ch - 'a' + 10);
+        else
+            return false;
+        if (result > (std::numeric_limits<std::uint64_t>::max() - digit) / base)
+            return false;
+        result = result * base + digit;
+    }
+    return true;
+}
+
+std::optional<Id> parseId(std::string_view token)
+{
+    Id id = 0;
+    if (!parseNumber(token, 16, id) || id == 0)
+        return {};
+    return id;
+}
+
+std::string hexId(Id id)
+{
+    constexpr char digits[] = "0123456789abcdef";
+    std::string hex(16, '0');
+    for (auto it = hex.rbegin(); it != hex.rend(); ++it)
+    {
+        *it = digits[id & 15];
+        id >>= 4;
+    }
+    return hex;
+}
+
+std::optional<Id> nextId(Id greatest)
+{
+    if (greatest == std::numeric_limits<Id>::max())
+        return {};
+    return greatest + 1;
+}
+
+struct Version
+{
+    Id file = 0;
+    Id number = 0;
+    fs::path path;
+    std::uint64_t size = 0;
+    std::uint64_t modified = 0;
+};
+
+struct Catalog
+{
+    std::map<Id, std::map<Id, Version>> histories;
+};
+
+std::string serializeManifest(const Version& record)
+{
+    const std::string body = std::string(manifestHeader) + "\nFILE " + hexId(record.file) +
+        "\nVERSION " + hexId(record.number) + "\nPATH \"" + record.path.generic_u8string() +
+        "\"\nNAME \"" + record.path.filename().generic_u8string() + "\"\nSIZE " +
+        std::to_string(record.size) + "\nMTIME_FILETIME " + std::to_string(record.modified) +
+        "\nCONTENT METADATA_ONLY\nEND\n";
+    return body + "MANIFEST_FNV64 " + hexId(appendFnv1a(fnv1aOffset, body)) + '\n';
+}
+
+class ManifestLines
+{
+public:
+    explicit ManifestLines(std::string_view bytes) : remaining_(bytes) {}
+
+    std::string_view line()
+    {
+        const auto end = remaining_.find('\n');
+        if (end == remaining_.npos)
+            return {};
+        const auto result = remaining_.substr(0, end);
+        remaining_.remove_prefix(end + 1);
+        return result;
+    }
+
+    std::string_view field(std::string_view prefix)
+    {
+        const auto value = line();
+        if (value.substr(0, prefix.size()) != prefix)
+            return {};
+        return value.substr(prefix.size());
+    }
+
+    std::string_view quoted(std::string_view prefix)
+    {
+        const auto value = field(prefix);
+        if (value.size() < 3 || value.front() != '"' || value.back() != '"')
+            return {};
+        return value.substr(1, value.size() - 2);
+    }
+
+    std::size_t remaining() const { return remaining_.size(); }
+
+private:
+    std::string_view remaining_;
+};
+
+std::optional<Version> parseManifest(std::string_view bytes, Id file, Id number)
+{
+    ManifestLines lines(bytes);
+    if (lines.line() != manifestHeader || parseId(lines.field("FILE ")) != file ||
+        parseId(lines.field("VERSION ")) != number)
+        return {};
+
+    const auto path = relativePath(lines.quoted("PATH "), true);
+    const auto name = lines.quoted("NAME ");
+    Version record{file, number, {}, 0, 0};
+    if (!path || path->filename().generic_u8string() != name ||
+        !parseNumber(lines.field("SIZE "), 10, record.size) ||
+        !parseNumber(lines.field("MTIME_FILETIME "), 10, record.modified) ||
+        lines.line() != "CONTENT METADATA_ONLY" || lines.line() != "END")
+        return {};
+
+    const auto body = bytes.substr(0, bytes.size() - lines.remaining());
+    std::uint64_t checksum = 0;
+    if (!parseNumber(lines.field("MANIFEST_FNV64 "), 16, checksum) ||
+        lines.remaining() != 0 || appendFnv1a(fnv1aOffset, body) != checksum)
+        return {};
+    record.path = *path;
+    return record;
+}
+
+std::optional<std::string> readMetadataFile(const fs::path& path)
+{
+    const Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                 OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!fileInformation(file, info, true))
+        return {};
+    std::string bytes;
+    std::array<char, 4096> block;
+    for (;;)
+    {
+        DWORD read = 0;
+        if (!ReadFile(file.get(), block.data(), static_cast<DWORD>(block.size()), &read, nullptr) ||
+            read > manifestLimit - bytes.size())
+            return {};
+        if (read == 0)
+            return bytes;
+        bytes.append(block.data(), read);
+    }
+}
+
+bool isStagingName(std::string_view name)
+{
+    if (name.size() != 42 || name.substr(0, 6) != "stage-" || name.substr(38) != ".tmp")
+        return false;
+    std::uint64_t high, low;
+    return parseNumber(name.substr(6, 16), 16, high) && parseNumber(name.substr(22, 16), 16, low);
+}
+
+fs::path writeStagingFile(const fs::path& staging, std::string_view bytes)
+{
+    std::random_device random;
+    constexpr char digits[] = "0123456789abcdef";
+    for (int attempt = 0; attempt < 16; ++attempt)
+    {
+        std::string token(32, '0');
+        for (auto& digit : token)
+            digit = digits[random() & 15];
+
+        const auto path = staging / ("stage-" + token + ".tmp");
+        Handle file(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        if (!file)
+        {
+            const auto error = GetLastError();
+            if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS)
+                continue;
+            return {};
+        }
+        DWORD written = 0;
+        if (!WriteFile(file.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) ||
+            written != bytes.size() || !FlushFileBuffers(file.get()) || !file.close())
+            return {};
+        return path;
+    }
+    return {};
+}
+
+bool publishFile(const fs::path& temporary, const fs::path& destination)
+{
+    return MoveFileExW(temporary.c_str(), destination.c_str(), 0) != 0;
+}
+
+enum class StoreState { missing, ready, invalid };
+
+class Store
+{
+public:
+    StoreState open(const Root& root, bool create, std::ostream& errors)
+    {
+        for (const auto& entry : fs::directory_iterator(root.path))
+        {
+            if (!isVersionDirectoryName(entry.path().filename()))
+                continue;
+            if (!path_.empty() || pathKind(entry.path()) != PathKind::directory)
+            {
+                errors << "The version storage directory is ambiguous or unsafe.\n";
+                return StoreState::invalid;
+            }
+            path_ = entry.path();
+        }
+
+        const bool newStore = path_.empty();
+        if (newStore)
+        {
+            if (!create)
+                return StoreState::missing;
+            path_ = root.path / versionDirectoryName;
+            if (!CreateDirectoryW(path_.c_str(), nullptr))
+            {
+                errors << "Could not exclusively create the version store.\n";
+                return StoreState::invalid;
+            }
+        }
+        const auto lockPath = path_ / "store.lock";
+        lock_ = Handle(CreateFileW(lockPath.c_str(), newStore ? GENERIC_WRITE : GENERIC_READ,
+                                   0, nullptr, newStore ? CREATE_NEW : OPEN_EXISTING,
+                                   FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        const auto lockError = lock_ ? ERROR_SUCCESS : GetLastError();
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!fileInformation(lock_, info, true))
+        {
+            errors << (lockError == ERROR_SHARING_VIOLATION ? "The version store is busy.\n" :
+                      "The version store lock is missing or unsafe.\n");
+            return StoreState::invalid;
+        }
+        if ((newStore && !initialize()) || !validLayout())
+        {
+            errors << "The version store layout is invalid, incomplete or unsupported.\n";
+            return StoreState::invalid;
+        }
+        return StoreState::ready;
+    }
+
+    bool loadCatalog(Catalog& catalog, std::ostream& errors) const
+    {
+        for (const auto& directory : fs::directory_iterator(files()))
+        {
+            const auto fileId = parseId(directory.path().filename().generic_u8string());
+            if (!fileId || pathKind(directory.path()) != PathKind::directory)
+            {
+                errors << "Invalid history directory: " << directory.path().filename().generic_u8string() << '\n';
+                return false;
+            }
+            auto& versions = catalog.histories[*fileId];
+            for (const auto& entry : fs::directory_iterator(directory.path()))
+            {
+                const auto leaf = entry.path().filename();
+                const auto id = leaf.extension() == ".ffv" ? parseId(leaf.stem().generic_u8string())
+                                                           : std::nullopt;
+                const auto contents = id ? readMetadataFile(entry.path()) : std::nullopt;
+                auto record = contents ? parseManifest(*contents, *fileId, *id) : std::nullopt;
+                if (!record || !versions.emplace(*id, std::move(*record)).second)
+                {
+                    errors << "Invalid, unreadable or unsupported version manifest: "
+                           << directory.path().filename().generic_u8string() << '/'
+                           << leaf.generic_u8string() << '\n';
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    fs::path files() const { return path_ / "files"; }
+    fs::path staging() const { return path_ / "staging"; }
+
+private:
+    bool initialize() const
+    {
+        if (!CreateDirectoryW(files().c_str(), nullptr) || !CreateDirectoryW(staging().c_str(), nullptr))
+            return false;
+        const auto pending = writeStagingFile(staging(), storeHeader);
+        return !pending.empty() && readMetadataFile(pending) == storeHeader &&
+               publishFile(pending, path_ / "store.ffv");
+    }
+
+    bool validLayout() const
+    {
+        if (pathKind(files()) != PathKind::directory || pathKind(staging()) != PathKind::directory ||
+            readMetadataFile(path_ / "store.ffv") != storeHeader)
+            return false;
+
+        for (const auto& entry : fs::directory_iterator(path_))
+        {
+            const auto name = entry.path().filename();
+            if (name != "files" && name != "staging" && name != "store.ffv" && name != "store.lock")
+                return false;
+        }
+        for (const auto& entry : fs::directory_iterator(staging()))
+        {
+            if (!isStagingName(entry.path().filename().generic_u8string()))
+                return false;
+            const Handle pending(CreateFileW(entry.path().c_str(), FILE_READ_ATTRIBUTES,
+                                             FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                             FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            BY_HANDLE_FILE_INFORMATION info{};
+            if (!fileInformation(pending, info, true))
+                return false;
+        }
+        return true;
+    }
+
+    fs::path path_;
+    Handle lock_;
+};
+
+std::uint64_t joinWords(DWORD high, DWORD low)
+{
+    return (static_cast<std::uint64_t>(high) << 32) | low;
+}
+
+struct CaptureSource
+{
+    Handle file;
+    fs::path relative;
+};
+
+int openCaptureSource(const Root& root, const fs::path& requested, CaptureSource& source,
+                      std::ostream& errors)
+{
+    const auto path = sourcePath(root, requested);
+    if (!path)
+    {
+        errors << "Choose an existing ordinary file with no linked path components.\n";
+        return 1;
+    }
+    source.file = Handle(CreateFileW(path->c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                    OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!fileInformation(source.file, info))
+    {
+        errors << "Could not open the selected file for a stable metadata capture.\n";
+        return 2;
+    }
+    const auto relative = capturedPath(root, source.file);
+    if (!relative)
+    {
+        errors << "The file resolves outside the selected root or inside protected data.\n";
+        return 1;
+    }
+    source.relative = *relative;
+    return 0;
+}
+
+int captureMetadata(const CaptureSource& source, Version& version, std::ostream& errors)
+{
+    BY_HANDLE_FILE_INFORMATION before{};
+    if (!fileInformation(source.file, before))
+    {
+        errors << "Could not read the selected file's metadata.\n";
+        return 2;
+    }
+    std::error_code error;
+    const auto expectedSize = joinWords(before.nFileSizeHigh, before.nFileSizeLow);
+    std::uint64_t remaining = expectedSize;
+    const auto size = countBufferedBytes([&](char* buffer, std::size_t capacity, std::error_code& readError)
+    {
+        DWORD read = 0;
+        if (!ReadFile(source.file.get(), buffer, static_cast<DWORD>(capacity), &read, nullptr))
+            readError = {static_cast<int>(GetLastError()), std::system_category()};
+        else if (read > remaining)
+            readError = std::make_error_code(std::errc::io_error);
+        else
+            remaining -= read;
+        return static_cast<std::size_t>(read);
+    }, error);
+
+    BY_HANDLE_FILE_INFORMATION after{};
+    if (error || size != expectedSize || !fileInformation(source.file, after) ||
+        joinWords(after.nFileSizeHigh, after.nFileSizeLow) != expectedSize ||
+        CompareFileTime(&before.ftLastWriteTime, &after.ftLastWriteTime) != 0)
+    {
+        errors << "Could not count the file bytes reliably or the file changed.\n";
+        return 2;
+    }
+    version.path = source.relative;
+    version.size = static_cast<std::uint64_t>(size);
+    version.modified = joinWords(before.ftLastWriteTime.dwHighDateTime,
+                                 before.ftLastWriteTime.dwLowDateTime);
+    return 0;
+}
+
+void printVersion(const Version& record, std::ostream& output)
+{
+    output << "File ID: " << hexId(record.file)
+           << "\nVersion: " << hexId(record.number)
+           << "\nPath: " << record.path.generic_u8string()
+           << "\nFilename: " << record.path.filename().generic_u8string()
+           << "\nSize: " << record.size << " bytes"
+           << "\nModified (Windows FILETIME): " << record.modified
+           << "\nContent: METADATA_ONLY (metadata only, no stored bytes, non-restorable)\n";
+}
+
+enum class Action { save, list, show };
+
+struct Request
+{
+    Action action = Action::list;
+    fs::path root;
+    std::optional<fs::path> path;
+    std::optional<Id> file;
+    std::optional<Id> number;
+};
+
+std::optional<Request> parseRequest(int argc, const char* const argv[])
+{
+    if (argc < 3)
+        return {};
+    const auto root = utf8Path(argv[2]);
+    if (!root)
+        return {};
+    Request result;
+    result.root = *root;
+    const std::string_view command = argv[1];
+    if (command == "--version-save")
+    {
+        if (argc != 5 && argc != 6)
+            return {};
+        result.action = Action::save;
+        result.path = relativePath(argv[3]);
+        if (!result.path)
+            return {};
+        const std::string_view option = argv[4];
+        if (argc == 5 && option == "--new")
+            return result;
+        if (argc == 6 && option == "--file-id" && (result.file = parseId(argv[5])))
+            return result;
+        return {};
+    }
+    if (command == "--version-list")
+    {
+        if (argc == 3)
+            return result;
+        if (argc != 5)
+            return {};
+        const std::string_view filter = argv[3];
+        if (filter == "--file-id" && (result.file = parseId(argv[4])))
+            return result;
+        if (filter == "--path" && (result.path = relativePath(argv[4])))
+            return result;
+        return {};
+    }
+    if (command == "--version-show" && argc == 5)
+    {
+        result.action = Action::show;
+        result.file = parseId(argv[3]);
+        result.number = parseId(argv[4]);
+        if (result.file && result.number)
+            return result;
+    }
+    return {};
+}
+
+int saveVersion(const CaptureSource& source, const Store& store, const Catalog& catalog,
+                std::optional<Id> requestedId, std::ostream& output, std::ostream& errors)
+{
+    const auto existing = requestedId ? catalog.histories.find(*requestedId) : catalog.histories.end();
+    if (requestedId && (existing == catalog.histories.end() || existing->second.empty()))
+    {
+        errors << "The requested file history has no committed version.\n";
+        return 1;
+    }
+    const auto file = requestedId ? requestedId :
+        nextId(catalog.histories.empty() ? 0 : catalog.histories.rbegin()->first);
+    const auto number = nextId(requestedId ? existing->second.rbegin()->first : 0);
+    if (!file || !number)
+    {
+        errors << "Version store identifier range exhausted.\n";
+        return 2;
+    }
+    Version record{*file, *number, {}, 0, 0};
+    const int captureStatus = captureMetadata(source, record, errors);
+    if (captureStatus != 0)
+        return captureStatus;
+
+    const auto directory = store.files() / hexId(record.file);
+    if (!requestedId && !CreateDirectoryW(directory.c_str(), nullptr))
+    {
+        errors << "Could not exclusively reserve the new file ID.\n";
+        return 2;
+    }
+    const auto bytes = serializeManifest(record);
+    const auto pending = writeStagingFile(store.staging(), bytes);
+    const auto verified = pending.empty() ? std::nullopt : readMetadataFile(pending);
+    if (verified != bytes || !parseManifest(*verified, record.file, record.number))
+    {
+        errors << "Could not write and verify a staging manifest.\n";
+        return 2;
+    }
+    if (!publishFile(pending, directory / (hexId(record.number) + ".ffv")))
+    {
+        errors << "Could not publish the version without replacement. The staged file was retained.\n";
+        return 2;
+    }
+    output << "Saved version metadata.\n";
+    printVersion(record, output);
+    return 0;
+}
+
+void listVersions(const Catalog& catalog, const Request& request, std::ostream& output)
+{
+    bool any = false;
+    for (const auto& [file, versions] : catalog.histories)
+    {
+        if (request.file && *request.file != file)
+            continue;
+        for (const auto& entry : versions)
+        {
+            const auto& record = entry.second;
+            if (request.path &&
+                CompareStringOrdinal(request.path->c_str(), -1, record.path.c_str(), -1, TRUE) != CSTR_EQUAL)
+                continue;
+            if (any)
+                output << '\n';
+            printVersion(record, output);
+            any = true;
+        }
+    }
+    if (!any)
+        output << "No matching versions.\n";
+}
+
+int execute(const Request& request, std::ostream& output, std::ostream& errors)
+{
+    const auto root = resolveRoot(request.root);
+    if (!root)
+    {
+        errors << "Choose an ordinary local NTFS root outside protected data.\n";
+        return 1;
+    }
+    const bool saving = request.action == Action::save;
+    CaptureSource source;
+    if (saving)
+    {
+        const int status = openCaptureSource(*root, *request.path, source, errors);
+        if (status != 0)
+            return status;
+    }
+    Store store;
+    const auto state = store.open(*root, saving && !request.file, errors);
+    if (state == StoreState::invalid)
+        return 2;
+    if (state == StoreState::missing)
+    {
+        if (request.action == Action::list)
+        {
+            output << "No version store exists for this root.\n";
+            return 0;
+        }
+        errors << "No version store exists for this root.\n";
+        return 1;
+    }
+    Catalog catalog;
+    if (!store.loadCatalog(catalog, errors))
+        return 2;
+    if (saving)
+        return saveVersion(source, store, catalog, request.file, output, errors);
+    if (request.action == Action::list)
+    {
+        listVersions(catalog, request, output);
+        return 0;
+    }
+    const auto history = catalog.histories.find(*request.file);
+    if (history != catalog.histories.end())
+    {
+        const auto version = history->second.find(*request.number);
+        if (version != history->second.end())
+        {
+            printVersion(version->second, output);
+            return 0;
+        }
+    }
+    errors << "The requested version does not exist.\n";
+    return 1;
+}
+}
+#endif
+
+int runVersionCommand(int argc, const char* const argv[],
+                      std::ostream& output, std::ostream& errors)
+{
+#ifdef _WIN32
+    const auto request = parseRequest(argc, argv);
+    if (!request)
+    {
+        errors << "Usage: folderflow --version-save <root> <relative-file> (--new | --file-id <id>)\n"
+               << "       folderflow --version-list <root> [--file-id <id> | --path <relative-file>]\n"
+               << "       folderflow --version-show <root> <file-id> <version-number>\n"
+               << "Use positive IDs with exactly 16 lowercase hexadecimal digits.\n";
+        return 1;
+    }
+    try
+    {
+        return execute(*request, output, errors);
+    }
+    catch (const std::runtime_error& error)
+    {
+        errors << "Version store operation stopped: " << error.what() << '\n';
+        return 2;
+    }
+#else
+    (void)argc;
+    (void)argv;
+    (void)output;
+    errors << "Version metadata commands require Windows with local NTFS storage.\n";
+    return 1;
+#endif
+}
+}

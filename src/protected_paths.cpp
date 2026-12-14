@@ -39,9 +39,14 @@ bool isUndoDirectoryName(const fs::path& name)
     return matchesName(name, undoDirectoryName);
 }
 
+bool isVersionDirectoryName(const fs::path& name)
+{
+    return matchesName(name, versionDirectoryName);
+}
+
 bool isProtectedName(const fs::path& name)
 {
-    return isUndoDirectoryName(name) || matchesName(name, ".git") ||
+    return isUndoDirectoryName(name) || isVersionDirectoryName(name) || matchesName(name, ".git") ||
            matchesName(name, ".folderflow-quarantine");
 }
 
