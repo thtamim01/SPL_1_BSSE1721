@@ -53,12 +53,178 @@ function Test-VersionCase([string]$Name, [scriptblock]$Body) {
 function New-SavedFixture {
     $root = New-VersionFixture
     Write-VersionInput (Join-Path $root 'report.txt') 'abc'
-    $save = Invoke-Version @('--version-save', $root, 'report.txt', '--new')
+    $save = Invoke-Version @('--version-save', $root, 'report.txt', '--new', '--metadata-only')
     Assert-Version ($save.Status -eq 0) "Fixture save failed. $($save.Output)"
     $root
 }
 
 try {
+    foreach ($length in @(0, 3, 1MB, (1MB + 3), 3MB)) {
+        Test-VersionCase "chunked capture preserves $length binary bytes in order after restart" {
+            $root = New-VersionFixture
+            $data = [byte[]]::new($length)
+            for ($offset = 0; $offset -lt $length; $offset += 1MB) {
+                $data[$offset] = [byte](33 + ($offset / 1MB))
+                $data[[Math]::Min($offset + 1MB, $length) - 1] = 255
+            }
+            $source = Join-Path $root 'binary.dat'
+            [IO.File]::WriteAllBytes($source, $data)
+            $save = Invoke-Version @('--version-save', $root, 'binary.dat', '--new')
+            $show = Invoke-Version @('--version-show', $root, $firstId, $firstId)
+            $count = [int][Math]::Ceiling($length / 1MB)
+            Assert-Version ($save.Status -eq 0 -and $show.Status -eq 0 -and
+                            $show.Output.Contains('Content: CHUNKED') -and
+                            $show.Output.Contains("Chunks: $count") -and
+                            $show.Output.Contains("Size: $length bytes")) ($save.Output + $show.Output)
+
+            $store = Join-Path $root '.folderflow-versions'
+            $record = [IO.File]::ReadAllLines((Join-Path $store "files/$firstId/$firstId.ffv"))
+            $rows = @($record | Where-Object { $_ -clike 'CHUNK *' })
+            $objects = @(Get-ChildItem -LiteralPath (Join-Path $store 'chunks') -File)
+            Assert-Version ($rows.Count -eq $count -and $objects.Count -eq $count) 'Incorrect chunk count'
+            for ($index = 0; $index -lt $count; ++$index) {
+                $id = '{0:x16}' -f ($index + 1)
+                $offset = $index * 1MB
+                $expectedLength = [Math]::Min(1MB, $length - $offset)
+                $parts = $rows[$index].Split(' ')
+                $stored = [IO.File]::ReadAllBytes((Join-Path $store "chunks/$id.bin"))
+                Assert-Version ($parts[1] -ceq $id -and [int]$parts[2] -eq $expectedLength -and
+                                $stored.Length -eq $expectedLength -and
+                                [Convert]::ToBase64String($stored) -ceq
+                                [Convert]::ToBase64String($data, $offset, $expectedLength) -and
+                                $show.Output.Contains("Chunk: $id $expectedLength $($parts[3])")) "Incorrect object or order for $id"
+            }
+            if ($length -eq 0) {
+                Assert-Version ($record -ccontains 'FILE_FNV64 cbf29ce484222325') 'Wrong empty-stream fingerprint'
+            }
+            Assert-Version ([Convert]::ToBase64String([IO.File]::ReadAllBytes($source)) -ceq
+                            [Convert]::ToBase64String($data)) 'Saving changed the source'
+        }
+    }
+
+    Test-VersionCase 'content capture matches the approved manifest and preserves earlier metadata' {
+        $root = New-VersionFixture
+        $notes = (New-Item -ItemType Directory -Path (Join-Path $root 'notes')).FullName
+        $source = Join-Path $notes 'outline.txt'
+        Write-VersionInput $source (([string]::new([char]'A', 1MB)) + 'abc')
+        $metadata = Invoke-Version @('--version-save', $root, 'notes/outline.txt', '--new', '--metadata-only')
+        $history = Join-Path $root ".folderflow-versions/files/$firstId"
+        Assert-Version ($metadata.Status -eq 0) $metadata.Output
+        $old = [IO.File]::ReadAllText((Join-Path $history "$firstId.ffv"))
+        $saved = Invoke-Version @('--version-save', $root, 'notes/outline.txt', '--file-id', $firstId)
+        $list = Invoke-Version @('--version-list', $root)
+        Assert-Version ($saved.Status -eq 0 -and $list.Status -eq 0 -and
+                        $list.Output.Contains($metadataLabel) -and $list.Output.Contains('Content: CHUNKED')) $list.Output
+        $expected = @('FOLDERFLOW_VERSION 1', "FILE $firstId", "VERSION $secondId", 'PATH "notes/outline.txt"',
+                      'NAME "outline.txt"', 'SIZE 1048579', 'MTIME_FILETIME 134417772000000000', 'CONTENT CHUNKED',
+                      'CHUNK_SIZE 1048576', 'CHUNKS 2', "CHUNK $firstId 1048576 4a843d0de7722325",
+                      "CHUNK $secondId 3 e71fa2190541574b", 'FILE_FNV64 8a348b77bbb1574b', 'END',
+                      'MANIFEST_FNV64 ab613300817c9b97', '') -join "`n"
+        Assert-Version ([IO.File]::ReadAllText((Join-Path $history "$secondId.ffv")) -ceq $expected -and
+                        [IO.File]::ReadAllText((Join-Path $history "$firstId.ffv")) -ceq $old) 'The manifest differs from the design or changed the metadata record'
+        $third = Invoke-Version @('--version-save', $root, 'notes/outline.txt', '--file-id', $firstId)
+        Assert-Version ($third.Status -eq 0 -and $third.Output.Contains('Chunk: 0000000000000003 ') -and
+                        $third.Output.Contains('Chunk: 0000000000000004 ')) 'An identical capture reused a chunk ID'
+    }
+
+    Test-VersionCase 'existing orphan objects and incomplete staging files are retained without reusing IDs' {
+        $root = New-SavedFixture
+        $store = Join-Path $root '.folderflow-versions'
+        $chunks = (New-Item -ItemType Directory -Path (Join-Path $store 'chunks')).FullName
+        $orphan = Join-Path $chunks '0000000000000005.bin'
+        $partial = Join-Path $store 'staging/stage-0123456789abcdef0123456789abcdef.tmp'
+        Write-VersionInput $orphan 'occupied'
+        Write-VersionInput $partial 'incomplete'
+        $saved = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
+        Assert-Version ($saved.Status -eq 0 -and $saved.Output.Contains('Chunk: 0000000000000006 ') -and
+                        [IO.File]::ReadAllText($orphan) -ceq 'occupied' -and
+                        [IO.File]::ReadAllText($partial) -ceq 'incomplete') $saved.Output
+        $max = Join-Path $chunks 'ffffffffffffffff.bin'
+        Write-VersionInput $max 'maximum'
+        $failed = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
+        Assert-Version ($failed.Status -eq 2 -and $failed.Output.Contains('range exhausted') -and
+                        [IO.File]::ReadAllText($max) -ceq 'maximum' -and
+                        @(Get-ChildItem -LiteralPath (Join-Path $store "files/$firstId") -File).Count -eq 2) $failed.Output
+    }
+
+    Test-VersionCase 'missing payload blocks saves while list still reports the captured manifest' {
+        $root = New-SavedFixture
+        $null = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
+        $chunk = Join-Path $root ".folderflow-versions/chunks/$firstId.bin"
+        [IO.File]::Delete($chunk)
+        $listing = Invoke-Version @('--version-list', $root)
+        $failed = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
+        Assert-Version ($listing.Status -eq 0 -and $listing.Output.Contains('payload not checked') -and
+                        $failed.Status -eq 2 -and $failed.Output.Contains('chunk objects are missing')) ($listing.Output + $failed.Output)
+    }
+
+    Test-VersionCase 'an exclusively held chunk blocks new saves without advancing history' {
+        $root = New-SavedFixture
+        $saved = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
+        Assert-Version ($saved.Status -eq 0) $saved.Output
+        $store = Join-Path $root '.folderflow-versions'
+        $chunk = Join-Path $store "chunks/$firstId.bin"
+        $history = Join-Path $store "files/$firstId"
+        $record = Join-Path $history "$secondId.ffv"
+        $before = [IO.File]::ReadAllText($record)
+        $hold = [IO.File]::Open($chunk, 'Open', 'Read', 'None')
+        try {
+            $list = Invoke-Version @('--version-list', $root)
+            $failed = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
+            Assert-Version ($list.Status -eq 0 -and $failed.Status -eq 2 -and
+                            $failed.Output.Contains('Invalid or unreadable chunk object') -and
+                            @(Get-ChildItem -LiteralPath $history -File).Count -eq 2 -and
+                            @(Get-ChildItem -LiteralPath (Join-Path $store 'chunks') -File).Count -eq 1) ($list.Output + $failed.Output)
+        } finally {
+            $hold.Dispose()
+        }
+        $retry = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
+        Assert-Version ($retry.Status -eq 0 -and $retry.Output.Contains('Version: 0000000000000003') -and
+                        $retry.Output.Contains("Chunk: $secondId ") -and
+                        [IO.File]::ReadAllText($record) -ceq $before -and
+                        [IO.File]::ReadAllText($chunk) -ceq 'abc') $retry.Output
+    }
+
+    Test-VersionCase 'valid manifest checksums cannot hide invalid chunk structure or conflicting references' {
+        $root = New-VersionFixture
+        Write-VersionInput (Join-Path $root 'report.txt') 'abc'
+        $saved = Invoke-Version @('--version-save', $root, 'report.txt', '--new')
+        Assert-Version ($saved.Status -eq 0) $saved.Output
+        $store = Join-Path $root '.folderflow-versions'
+        $history = Join-Path $store "files/$firstId"
+        $old = Join-Path $history "$firstId.ffv"
+        $new = Join-Path $history "$secondId.ffv"
+        $before = [IO.File]::ReadAllText($old)
+        $row = "CHUNK $firstId 3 e71fa2190541574b"
+        $valid = @('FOLDERFLOW_VERSION 1', "FILE $firstId", "VERSION $secondId", 'PATH "report.txt"',
+                   'NAME "report.txt"', 'SIZE 3', 'MTIME_FILETIME 134417772000000000', 'CONTENT CHUNKED',
+                   'CHUNK_SIZE 1048576', 'CHUNKS 1', $row, 'FILE_FNV64 e71fa2190541574b', 'END',
+                   'MANIFEST_FNV64 00ec5522f1f181ad', '') -join "`n"
+        [IO.File]::WriteAllText($new, $valid, [Text.Encoding]::ASCII)
+        $validList = Invoke-Version @('--version-list', $root)
+        Assert-Version ($validList.Status -eq 0 -and $validList.Output.Contains("Version: $secondId")) $validList.Output
+        # The checksum for each changed body was calculated independently.
+        $cases = @{
+            '1181d6db64718980' = $valid.Replace('CHUNK_SIZE 1048576', 'CHUNK_SIZE 1048575')
+            'e5b6013ee4e38caa' = $valid.Replace('CHUNKS 1', 'CHUNKS 2')
+            'b732c6d60ff2ca52' = $valid.Replace($row, "CHUNK $firstId 2 e71fa2190541574b")
+            'a8b2924d971f4b29' = $valid.Replace($row, "CHUNK $firstId 3 0000000000000000")
+            '317fa2c58ad4f344' = $valid.Replace("SIZE 3`n", "SIZE 0`n").Replace("CHUNKS 1`n$row`n", "CHUNKS 0`n")
+            '10e6baebc3b658d6' = $valid.Replace("SIZE 3`n", "SIZE 1048579`n").Replace('CHUNKS 1', 'CHUNKS 2').Replace($row, "$row`nCHUNK ${secondId} 1048576 4a843d0de7722325")
+        }
+        foreach ($case in $cases.GetEnumerator()) {
+            $record = $case.Value.Replace('00ec5522f1f181ad', $case.Key)
+            [IO.File]::WriteAllText($new, $record, [Text.Encoding]::ASCII)
+            $list = Invoke-Version @('--version-list', $root)
+            $failed = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
+            Assert-Version ($list.Status -eq 2 -and $failed.Status -eq 2 -and
+                            $list.Output.Contains('Invalid, unreadable or unsupported version manifest') -and
+                            [IO.File]::ReadAllText($new) -ceq $record -and
+                            [IO.File]::ReadAllText($old) -ceq $before -and
+                            @(Get-ChildItem -LiteralPath (Join-Path $store 'chunks') -File).Count -eq 1) "Unexpected handling of amended manifest $($case.Key). $($list.Output) $($failed.Output)"
+        }
+    }
+
     Test-VersionCase 'new history stores the exact V1 metadata manifest and no payload' {
         $root = New-VersionFixture
         $none = Invoke-Version @('--version-list', $root)
@@ -68,7 +234,7 @@ try {
         $source = Join-Path $notes 'report.txt'
         [IO.File]::WriteAllBytes($source, [byte[]]@(0, 255, 97))
         [IO.File]::SetLastWriteTimeUtc($source, $fixtureTime)
-        $save = Invoke-Version @('--version-save', $root, 'notes\report.txt', '--new')
+        $save = Invoke-Version @('--version-save', $root, 'notes\report.txt', '--new', '--metadata-only')
         Assert-Version ($save.Status -eq 0 -and $save.Output.Contains($metadataLabel)) $save.Output
         $expected = @('FOLDERFLOW_VERSION 1',"FILE $firstId","VERSION $firstId",'PATH "notes/report.txt"',
                       'NAME "report.txt"','SIZE 3','MTIME_FILETIME 134417772000000000',
@@ -86,7 +252,7 @@ try {
         $manifest = Join-Path $root ".folderflow-versions/files/$firstId/$firstId.ffv"
         $before = [IO.File]::ReadAllText($manifest)
         [IO.File]::WriteAllBytes($source, [byte[]]::new(65539))
-        $second = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
+        $second = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId, '--metadata-only')
         $listing = Invoke-Version @('--version-list', $root, '--file-id', $firstId)
         $show = Invoke-Version @('--version-show', $root, $firstId, $secondId)
         Assert-Version ($second.Status -eq 0 -and $second.Output.Contains("Version: $secondId")) $second.Output
@@ -115,7 +281,7 @@ try {
     Test-VersionCase 'an empty source is still metadata-only and non-restorable' {
         $root = New-VersionFixture
         Write-VersionInput (Join-Path $root 'empty.txt') ''
-        $save = Invoke-Version @('--version-save', $root, 'empty.txt', '--new')
+        $save = Invoke-Version @('--version-save', $root, 'empty.txt', '--new', '--metadata-only')
         $show = Invoke-Version @('--version-show', $root, $firstId, $firstId)
         Assert-Version ($save.Status -eq 0 -and $show.Status -eq 0 -and
                         $show.Output.Contains('Size: 0 bytes') -and $show.Output.Contains($metadataLabel)) $show.Output
@@ -229,6 +395,9 @@ try {
 
     Test-VersionCase 'version data is excluded by scan, duplicate, index, rules and quarantine commands' {
         $root = New-SavedFixture
+        $saved = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
+        Assert-Version ($saved.Status -eq 0) $saved.Output
+        $chunk = ".folderflow-versions/chunks/$firstId.bin"
         $nested = (New-Item -ItemType Directory -Path (Join-Path $root 'nested')).FullName
         $nestedStore = (New-Item -ItemType Directory -Path (Join-Path $nested '.FOLDERFLOW-VERSIONS')).FullName
         Write-VersionInput (Join-Path $nestedStore 'copy.txt') 'abc'
@@ -246,6 +415,8 @@ try {
             ,@('--check-rules', $copy)
             ,@('--quarantine', $root, 'nested/.FOLDERFLOW-VERSIONS/copy.txt')
             ,@('--version-save', $root, 'nested/.FOLDERFLOW-VERSIONS/copy.txt', '--new')
+            ,@('--version-save', $root, $chunk, '--new')
+            ,@('--quarantine', $root, $chunk)
         )) {
             $protected = Invoke-Version $argsToCheck 'YES'
             Assert-Version ($protected.Status -eq 1) "Protected data was accepted. $($protected.Output)"

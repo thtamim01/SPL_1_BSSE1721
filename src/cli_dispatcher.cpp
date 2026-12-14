@@ -389,7 +389,7 @@ int runCommand(int argc, const char* const argv[], std::istream& consoleInput,
               << "  folderflow --find-extension <index-file> <extension>\n"
               << "  folderflow --index-summary <index-file>\n"
               << "  folderflow --check-rules <config-file>\n"
-              << "  folderflow --version-save <root> <relative-file> (--new | --file-id <id>)\n"
+              << "  folderflow --version-save <root> <relative-file> (--new | --file-id <id>) [--metadata-only]\n"
               << "  folderflow --version-list <root> [--file-id <id> | --path <relative-file>]\n"
               << "  folderflow --version-show <root> <file-id> <version-number>\n"
               << "  folderflow --evaluate-rules <folder> <config-file>\n"

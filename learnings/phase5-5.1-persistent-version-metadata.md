@@ -45,6 +45,10 @@ when a path was reused. The path filter never chooses a history for a save.
 
 ## Source map
 
+The line numbers below refer to the Phase 5.1 checkpoint. See the
+[current version store source map](phase5-5.2-fixed-size-chunk-storage.md#source-map)
+for the updated implementation.
+
 | Area | Function or entry point |
 | --- | --- |
 | [CLI routing](../src/cli_dispatcher.cpp#L47) | `runCommand` dispatches the three version commands. |
@@ -68,17 +72,17 @@ $first = Join-Path $versionDemo 'report.txt'
 $id = '0000000000000001'
 [IO.File]::WriteAllText($first, 'abc')
 [IO.File]::SetLastWriteTimeUtc($first, [DateTime]::FromFileTimeUtc(134417772000000000))
-.\build\folderflow.exe --version-save $versionDemo report.txt --new
+.\build\folderflow.exe --version-save $versionDemo report.txt --new --metadata-only
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Move-Item -LiteralPath $first -Destination (Join-Path $versionDemo 'renamed.txt')
 $renamed = Join-Path $versionDemo 'renamed.txt'
 [IO.File]::WriteAllText($renamed, 'edited')
 [IO.File]::SetLastWriteTimeUtc($renamed, [DateTime]::FromFileTimeUtc(134417772100000000))
-.\build\folderflow.exe --version-save $versionDemo renamed.txt --file-id $id
+.\build\folderflow.exe --version-save $versionDemo renamed.txt --file-id $id --metadata-only
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 [IO.File]::WriteAllText($first, 'another')
 [IO.File]::SetLastWriteTimeUtc($first, [DateTime]::FromFileTimeUtc(134417772200000000))
-.\build\folderflow.exe --version-save $versionDemo report.txt --new
+.\build\folderflow.exe --version-save $versionDemo report.txt --new --metadata-only
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 .\build\folderflow.exe --version-list $versionDemo --path REPORT.TXT
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

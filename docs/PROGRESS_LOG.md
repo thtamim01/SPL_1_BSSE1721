@@ -154,3 +154,23 @@
   Added coverage for missing and write-locked sources and for a checksum
   mismatch in an otherwise valid manifest. The Windows rerun recorded 129
   effective passes, 0 failures and 9 skips.
+
+## 15 December 2026 — Phase 5.2 fixed-size chunk storage
+
+- Started from `342f21fcf656bd82dd2b8997942183a019ddc209` on
+  `phase5/5.2-fixed-size-chunk-storage`. Content saves assign distinct chunk
+  IDs and store raw 1 MiB blocks plus any short final block. Empty captures
+  have no chunk objects. Older metadata-only history remains unchanged.
+- Stage and verify every chunk before publishing the V1 manifest. Tests
+  denied chunk and manifest publication independently and confirmed
+  preservation of previous versions, orphan retention and retry behavior.
+- Built with MSYS2 GCC 16.1.0. All Windows suites recorded 138 effective
+  passes, 0 failures and 9 skips. A fresh process showed the two ordered
+  references in the 1 MiB plus three bytes demonstration.
+  [Implementation, demonstration and limits](../learnings/phase5-5.2-fixed-size-chunk-storage.md)
+- The final audit required read access when checking existing chunk objects
+  before a save. Regression cases cover an exclusively held chunk and
+  manifests with valid checksums but invalid chunk structure or references.
+  A sparse file one byte over 256 GiB was refused before any chunk or
+  manifest publication. The Windows rerun recorded 140 effective passes,
+  0 failures and 9 skips.

@@ -851,7 +851,7 @@ int main()
         Fixture fixture;
         const auto root = fixture.root.u8string();
         writeFile(fixture.root / "report.txt", "version source");
-        expectOutput(run({"--version-save", root, "report.txt", "--new"}), "Saved version metadata.");
+        expectOutput(run({"--version-save", root, "report.txt", "--new"}), "Saved version content.");
         const auto store = fixture.root / ".folderflow-versions";
         const auto alias = distinctShortPath(store);
         const auto marker = (alias.filename() / "store.ffv").u8string();
@@ -879,14 +879,46 @@ int main()
 
         ArchivePermissionBlock permission(history);
         const auto failed = run({"--version-save", root, "report.txt", "--file-id", "0000000000000001"});
-        check(failed.status == 2 && failed.errors.find("Could not publish") != std::string::npos &&
-              readFile(original) == old && !fs::exists(next) && !fs::is_empty(store / "staging"),
+        const auto orphan = store / "chunks" / "0000000000000002.bin";
+        check(failed.status == 2 && failed.errors.find("Could not publish the version") != std::string::npos &&
+              readFile(original) == old && !fs::exists(next) && !fs::is_empty(store / "staging") &&
+              readFile(orphan) == "revised capture",
               "A failed publication changed committed history or failed to retain the pending file");
         permission.restore();
 
         const auto retry = run({"--version-save", root, "report.txt", "--file-id", "0000000000000001"});
         expectOutput(retry, "Version: 0000000000000002");
-        check(readFile(original) == old && fs::exists(next), "Retry changed a committed version");
+        check(readFile(original) == old && readFile(orphan) == "revised capture" &&
+              readFile(next).find("CHUNK 0000000000000003 ") != std::string::npos,
+              "Retry changed a committed version or reused the orphan's ID");
+    });
+    test("chunk publication failure leaves previous objects and versions intact", []
+    {
+        Fixture fixture;
+        const auto root = fixture.root.u8string();
+        const auto source = fixture.root / "report.txt";
+        const auto store = fixture.root / ".folderflow-versions";
+        const auto chunks = store / "chunks";
+        const auto history = store / "files" / "0000000000000001";
+        const auto first = history / "0000000000000001.ffv";
+        const auto next = history / "0000000000000002.ffv";
+        writeFile(source, "first capture");
+        expectOutput(run({"--version-save", root, "report.txt", "--new"}), "Saved version content.");
+        const auto old = readFile(first);
+        writeFile(source, "changed");
+
+        ArchivePermissionBlock permission(chunks);
+        const auto failed = run({"--version-save", root, "report.txt", "--file-id", "0000000000000001"});
+        check(failed.status == 2 && failed.errors.find("publish chunk") != std::string::npos &&
+              !fs::exists(next) && !fs::exists(chunks / "0000000000000002.bin") &&
+              !fs::is_empty(store / "staging") && readFile(first) == old &&
+              readFile(chunks / "0000000000000001.bin") == "first capture",
+              "A refused chunk publication changed committed data");
+        permission.restore();
+        expectOutput(run({"--version-save", root, "report.txt", "--file-id", "0000000000000001"}),
+                     "Version: 0000000000000002");
+        check(readFile(chunks / "0000000000000002.bin") == "changed",
+              "Retry did not publish the expected bytes");
     });
 #endif
 

@@ -26,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 #endif
 
 namespace folderflow
@@ -37,7 +38,9 @@ namespace fs = std::filesystem;
 using Id = std::uint64_t;
 constexpr std::string_view storeHeader = "FOLDERFLOW_VERSION_STORE 1\n";
 constexpr std::string_view manifestHeader = "FOLDERFLOW_VERSION 1";
-constexpr std::size_t manifestLimit = 32767 * 4 + 4096;
+constexpr std::size_t chunkSize = 1024 * 1024;
+constexpr std::uint64_t maxChunksPerVersion = 262144;
+constexpr std::size_t manifestLimit = 32767 * 4 + 4096 + 48 * maxChunksPerVersion;
 
 enum class PathKind { missing, directory, file, unsafe };
 
@@ -274,6 +277,19 @@ std::optional<Id> nextId(Id greatest)
     return greatest + 1;
 }
 
+struct Chunk
+{
+    Id id;
+    std::uint64_t length;
+    std::uint64_t fingerprint;
+};
+
+struct Content
+{
+    std::vector<Chunk> chunks;
+    std::uint64_t fingerprint = fnv1aOffset;
+};
+
 struct Version
 {
     Id file = 0;
@@ -281,20 +297,39 @@ struct Version
     fs::path path;
     std::uint64_t size = 0;
     std::uint64_t modified = 0;
+    std::optional<Content> content;
 };
 
 struct Catalog
 {
     std::map<Id, std::map<Id, Version>> histories;
+    std::map<Id, Chunk> references;
 };
+
+std::uint64_t chunkCount(std::uint64_t size)
+{
+    return size / chunkSize + (size % chunkSize != 0);
+}
 
 std::string serializeManifest(const Version& record)
 {
-    const std::string body = std::string(manifestHeader) + "\nFILE " + hexId(record.file) +
+    std::string body = std::string(manifestHeader) + "\nFILE " + hexId(record.file) +
         "\nVERSION " + hexId(record.number) + "\nPATH \"" + record.path.generic_u8string() +
         "\"\nNAME \"" + record.path.filename().generic_u8string() + "\"\nSIZE " +
         std::to_string(record.size) + "\nMTIME_FILETIME " + std::to_string(record.modified) +
-        "\nCONTENT METADATA_ONLY\nEND\n";
+        "\n";
+    if (record.content)
+    {
+        body += "CONTENT CHUNKED\nCHUNK_SIZE 1048576\nCHUNKS " +
+                std::to_string(record.content->chunks.size()) + '\n';
+        for (const auto& chunk : record.content->chunks)
+            body += "CHUNK " + hexId(chunk.id) + ' ' + std::to_string(chunk.length) +
+                    ' ' + hexId(chunk.fingerprint) + '\n';
+        body += "FILE_FNV64 " + hexId(record.content->fingerprint) + '\n';
+    }
+    else
+        body += "CONTENT METADATA_ONLY\n";
+    body += "END\n";
     return body + "MANIFEST_FNV64 " + hexId(appendFnv1a(fnv1aOffset, body)) + '\n';
 }
 
@@ -335,6 +370,35 @@ private:
     std::string_view remaining_;
 };
 
+bool parseContent(ManifestLines& lines, Version& record)
+{
+    std::uint64_t count = 0;
+    if (lines.line() != "CHUNK_SIZE 1048576" ||
+        !parseNumber(lines.field("CHUNKS "), 10, count) ||
+        count != chunkCount(record.size) || count > maxChunksPerVersion)
+        return false;
+    auto& content = record.content.emplace();
+    std::uint64_t remaining = record.size;
+    for (std::uint64_t index = 0; index < count; ++index)
+    {
+        const auto row = lines.field("CHUNK ");
+        const auto lengthEnd = row.find(' ', 17);
+        if (row.size() < 19 || row[16] != ' ' || lengthEnd == row.npos)
+            return false;
+        const auto id = parseId(row.substr(0, 16));
+        Chunk chunk{};
+        if (!id || !parseNumber(row.substr(17, lengthEnd - 17), 10, chunk.length) ||
+            chunk.length != std::min<std::uint64_t>(remaining, chunkSize) ||
+            !parseNumber(row.substr(lengthEnd + 1), 16, chunk.fingerprint))
+            return false;
+        chunk.id = *id;
+        content.chunks.push_back(chunk);
+        remaining -= chunk.length;
+    }
+    return remaining == 0 && parseNumber(lines.field("FILE_FNV64 "), 16, content.fingerprint) &&
+           (count != 0 || content.fingerprint == fnv1aOffset);
+}
+
 std::optional<Version> parseManifest(std::string_view bytes, Id file, Id number)
 {
     ManifestLines lines(bytes);
@@ -344,11 +408,16 @@ std::optional<Version> parseManifest(std::string_view bytes, Id file, Id number)
 
     const auto path = relativePath(lines.quoted("PATH "), true);
     const auto name = lines.quoted("NAME ");
-    Version record{file, number, {}, 0, 0};
+    Version record{};
+    record.file = file;
+    record.number = number;
     if (!path || path->filename().generic_u8string() != name ||
         !parseNumber(lines.field("SIZE "), 10, record.size) ||
-        !parseNumber(lines.field("MTIME_FILETIME "), 10, record.modified) ||
-        lines.line() != "CONTENT METADATA_ONLY" || lines.line() != "END")
+        !parseNumber(lines.field("MTIME_FILETIME "), 10, record.modified))
+        return {};
+    const auto kind = lines.line();
+    if ((kind == "CONTENT CHUNKED" ? !parseContent(lines, record) :
+         kind != "CONTENT METADATA_ONLY") || lines.line() != "END")
         return {};
 
     const auto body = bytes.substr(0, bytes.size() - lines.remaining());
@@ -360,7 +429,7 @@ std::optional<Version> parseManifest(std::string_view bytes, Id file, Id number)
     return record;
 }
 
-std::optional<std::string> readMetadataFile(const fs::path& path)
+std::optional<std::string> readInternalFile(const fs::path& path, std::size_t limit)
 {
     const Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                  OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
@@ -373,12 +442,17 @@ std::optional<std::string> readMetadataFile(const fs::path& path)
     {
         DWORD read = 0;
         if (!ReadFile(file.get(), block.data(), static_cast<DWORD>(block.size()), &read, nullptr) ||
-            read > manifestLimit - bytes.size())
+            read > limit - bytes.size())
             return {};
         if (read == 0)
             return bytes;
         bytes.append(block.data(), read);
     }
+}
+
+std::optional<std::string> readMetadataFile(const fs::path& path)
+{
+    return readInternalFile(path, manifestLimit);
 }
 
 bool isStagingName(std::string_view name)
@@ -492,7 +566,8 @@ public:
                                                            : std::nullopt;
                 const auto contents = id ? readMetadataFile(entry.path()) : std::nullopt;
                 auto record = contents ? parseManifest(*contents, *fileId, *id) : std::nullopt;
-                if (!record || !versions.emplace(*id, std::move(*record)).second)
+                if (!record || !registerReferences(*record, catalog) ||
+                    !versions.emplace(*id, std::move(*record)).second)
                 {
                     errors << "Invalid, unreadable or unsupported version manifest: "
                            << directory.path().filename().generic_u8string() << '/'
@@ -506,8 +581,71 @@ public:
 
     fs::path files() const { return path_ / "files"; }
     fs::path staging() const { return path_ / "staging"; }
+    fs::path chunks() const { return path_ / "chunks"; }
+
+    bool prepareChunks() const
+    {
+        return pathKind(chunks()) == PathKind::directory || CreateDirectoryW(chunks().c_str(), nullptr);
+    }
+
+    std::optional<Id> inspectChunks(const Catalog& catalog, std::ostream& errors) const
+    {
+        Id greatest = catalog.references.empty() ? 0 : catalog.references.rbegin()->first;
+        if (pathKind(chunks()) == PathKind::missing)
+            return greatest;
+
+        std::size_t found = 0;
+        for (const auto& entry : fs::directory_iterator(chunks()))
+        {
+            const auto leaf = entry.path().filename();
+            const auto id = leaf.extension() == ".bin" ? parseId(leaf.stem().generic_u8string())
+                                                       : std::nullopt;
+            const Handle file(CreateFileW(entry.path().c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                          nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            BY_HANDLE_FILE_INFORMATION info{};
+            if (!id || !fileInformation(file, info, true) || info.nFileSizeHigh != 0 ||
+                info.nFileSizeLow == 0 || info.nFileSizeLow > chunkSize)
+            {
+                errors << "Invalid or unreadable chunk object: " << leaf.generic_u8string() << '\n';
+                return {};
+            }
+            const auto reference = catalog.references.find(*id);
+            if (reference != catalog.references.end())
+            {
+                if (reference->second.length != info.nFileSizeLow)
+                {
+                    errors << "Stored chunk length differs from the manifest: " << hexId(*id) << '\n';
+                    return {};
+                }
+                ++found;
+            }
+            greatest = std::max(greatest, *id);
+        }
+        if (found != catalog.references.size())
+        {
+            errors << "One or more manifest chunk objects are missing.\n";
+            return {};
+        }
+        return greatest;
+    }
 
 private:
+    bool registerReferences(const Version& record, Catalog& catalog) const
+    {
+        if (!record.content)
+            return true;
+        if (pathKind(chunks()) != PathKind::directory)
+            return false;
+        for (const auto& chunk : record.content->chunks)
+        {
+            const auto [entry, inserted] = catalog.references.emplace(chunk.id, chunk);
+            if (!inserted && (entry->second.length != chunk.length ||
+                              entry->second.fingerprint != chunk.fingerprint))
+                return false;
+        }
+        return true;
+    }
+
     bool initialize() const
     {
         if (!CreateDirectoryW(files().c_str(), nullptr) || !CreateDirectoryW(staging().c_str(), nullptr))
@@ -522,11 +660,15 @@ private:
         if (pathKind(files()) != PathKind::directory || pathKind(staging()) != PathKind::directory ||
             readMetadataFile(path_ / "store.ffv") != storeHeader)
             return false;
+        const auto chunkKind = pathKind(chunks());
+        if (chunkKind != PathKind::missing && chunkKind != PathKind::directory)
+            return false;
 
         for (const auto& entry : fs::directory_iterator(path_))
         {
             const auto name = entry.path().filename();
-            if (name != "files" && name != "staging" && name != "store.ffv" && name != "store.lock")
+            if (name != "files" && name != "staging" && name != "chunks" &&
+                name != "store.ffv" && name != "store.lock")
                 return false;
         }
         for (const auto& entry : fs::directory_iterator(staging()))
@@ -585,21 +727,72 @@ int openCaptureSource(const Root& root, const fs::path& requested, CaptureSource
     return 0;
 }
 
-int captureMetadata(const CaptureSource& source, Version& version, std::ostream& errors)
+bool storeChunk(const Store& store, const Chunk& chunk, std::string_view bytes)
 {
-    BY_HANDLE_FILE_INFORMATION before{};
-    if (!fileInformation(source.file, before))
+    const auto pending = writeStagingFile(store.staging(), bytes);
+    return !pending.empty() && readInternalFile(pending, bytes.size()) == bytes &&
+           publishFile(pending, store.chunks() / (hexId(chunk.id) + ".bin"));
+}
+
+bool captureChunks(const Handle& file, std::uint64_t size, const Store& store, Id greatest,
+                   Content& content, std::ostream& errors)
+{
+    const auto count = chunkCount(size);
+    if (count > maxChunksPerVersion || count > std::numeric_limits<Id>::max() - greatest)
     {
-        errors << "Could not read the selected file's metadata.\n";
-        return 2;
+        errors << "Chunk count limit or chunk identifier range exhausted.\n";
+        return false;
     }
-    std::error_code error;
-    const auto expectedSize = joinWords(before.nFileSizeHigh, before.nFileSizeLow);
-    std::uint64_t remaining = expectedSize;
-    const auto size = countBufferedBytes([&](char* buffer, std::size_t capacity, std::error_code& readError)
+    if (!store.prepareChunks())
+    {
+        errors << "Could not create the chunk storage directory.\n";
+        return false;
+    }
+
+    std::vector<char> buffer(chunkSize);
+    std::uint64_t remaining = size;
+    while (remaining != 0)
+    {
+        const auto target = static_cast<DWORD>(std::min<std::uint64_t>(remaining, chunkSize));
+        DWORD filled = 0;
+        while (filled < target)
+        {
+            DWORD read = 0;
+            if (!ReadFile(file.get(), buffer.data() + filled, target - filled, &read, nullptr) ||
+                read == 0)
+            {
+                errors << "Could not read all expected source bytes.\n";
+                return false;
+            }
+            filled += read;
+        }
+        const std::string_view bytes(buffer.data(), filled);
+        const Chunk chunk{++greatest, filled, appendFnv1a(fnv1aOffset, bytes)};
+        if (!storeChunk(store, chunk, bytes))
+        {
+            errors << "Could not write, validate or publish chunk " << hexId(chunk.id)
+                   << " without replacement.\n";
+            return false;
+        }
+        content.fingerprint = appendFnv1a(content.fingerprint, bytes);
+        content.chunks.push_back(chunk);
+        remaining -= filled;
+    }
+    DWORD extra = 0;
+    if (!ReadFile(file.get(), buffer.data(), 1, &extra, nullptr) || extra != 0)
+    {
+        errors << "Could not confirm the end of the source file.\n";
+        return false;
+    }
+    return true;
+}
+
+std::uintmax_t countSourceBytes(const Handle& file, std::uint64_t remaining, std::error_code& error)
+{
+    return countBufferedBytes([&](char* buffer, std::size_t capacity, std::error_code& readError)
     {
         DWORD read = 0;
-        if (!ReadFile(source.file.get(), buffer, static_cast<DWORD>(capacity), &read, nullptr))
+        if (!ReadFile(file.get(), buffer, static_cast<DWORD>(capacity), &read, nullptr))
             readError = {static_cast<int>(GetLastError()), std::system_category()};
         else if (read > remaining)
             readError = std::make_error_code(std::errc::io_error);
@@ -607,9 +800,35 @@ int captureMetadata(const CaptureSource& source, Version& version, std::ostream&
             remaining -= read;
         return static_cast<std::size_t>(read);
     }, error);
+}
+
+int captureVersion(const CaptureSource& source, const Store& store, Id greatestChunk,
+                   Version& version, std::ostream& errors)
+{
+    BY_HANDLE_FILE_INFORMATION before{};
+    if (!fileInformation(source.file, before))
+    {
+        errors << "Could not read the selected file's metadata.\n";
+        return 2;
+    }
+    const auto expectedSize = joinWords(before.nFileSizeHigh, before.nFileSizeLow);
+    if (version.content)
+    {
+        if (!captureChunks(source.file, expectedSize, store, greatestChunk, *version.content, errors))
+            return 2;
+    }
+    else
+    {
+        std::error_code error;
+        if (countSourceBytes(source.file, expectedSize, error) != expectedSize || error)
+        {
+            errors << "Could not count the source bytes reliably.\n";
+            return 2;
+        }
+    }
 
     BY_HANDLE_FILE_INFORMATION after{};
-    if (error || size != expectedSize || !fileInformation(source.file, after) ||
+    if (!fileInformation(source.file, after) ||
         joinWords(after.nFileSizeHigh, after.nFileSizeLow) != expectedSize ||
         CompareFileTime(&before.ftLastWriteTime, &after.ftLastWriteTime) != 0)
     {
@@ -617,7 +836,7 @@ int captureMetadata(const CaptureSource& source, Version& version, std::ostream&
         return 2;
     }
     version.path = source.relative;
-    version.size = static_cast<std::uint64_t>(size);
+    version.size = expectedSize;
     version.modified = joinWords(before.ftLastWriteTime.dwHighDateTime,
                                  before.ftLastWriteTime.dwLowDateTime);
     return 0;
@@ -630,8 +849,19 @@ void printVersion(const Version& record, std::ostream& output)
            << "\nPath: " << record.path.generic_u8string()
            << "\nFilename: " << record.path.filename().generic_u8string()
            << "\nSize: " << record.size << " bytes"
-           << "\nModified (Windows FILETIME): " << record.modified
-           << "\nContent: METADATA_ONLY (metadata only, no stored bytes, non-restorable)\n";
+           << "\nModified (Windows FILETIME): " << record.modified << '\n';
+    if (!record.content)
+    {
+        output << "Content: METADATA_ONLY (metadata only, no stored bytes, non-restorable)\n";
+        return;
+    }
+    output << "Content: CHUNKED (stored bytes, payload not checked by list/show, restore unavailable)\n"
+           << "Chunk size: " << chunkSize << " bytes\n"
+           << "Chunks: " << record.content->chunks.size() << '\n';
+    for (const auto& chunk : record.content->chunks)
+        output << "Chunk: " << hexId(chunk.id) << ' ' << chunk.length << ' '
+               << hexId(chunk.fingerprint) << '\n';
+    output << "File FNV-1a: " << hexId(record.content->fingerprint) << '\n';
 }
 
 enum class Action { save, list, show };
@@ -643,6 +873,7 @@ struct Request
     std::optional<fs::path> path;
     std::optional<Id> file;
     std::optional<Id> number;
+    bool metadataOnly = false;
 };
 
 std::optional<Request> parseRequest(int argc, const char* const argv[])
@@ -657,6 +888,11 @@ std::optional<Request> parseRequest(int argc, const char* const argv[])
     const std::string_view command = argv[1];
     if (command == "--version-save")
     {
+        if (argc > 5 && std::string_view(argv[argc - 1]) == "--metadata-only")
+        {
+            result.metadataOnly = true;
+            --argc;
+        }
         if (argc != 5 && argc != 6)
             return {};
         result.action = Action::save;
@@ -695,8 +931,9 @@ std::optional<Request> parseRequest(int argc, const char* const argv[])
 }
 
 int saveVersion(const CaptureSource& source, const Store& store, const Catalog& catalog,
-                std::optional<Id> requestedId, std::ostream& output, std::ostream& errors)
+                const Request& request, std::ostream& output, std::ostream& errors)
 {
+    const auto requestedId = request.file;
     const auto existing = requestedId ? catalog.histories.find(*requestedId) : catalog.histories.end();
     if (requestedId && (existing == catalog.histories.end() || existing->second.empty()))
     {
@@ -711,8 +948,15 @@ int saveVersion(const CaptureSource& source, const Store& store, const Catalog& 
         errors << "Version store identifier range exhausted.\n";
         return 2;
     }
-    Version record{*file, *number, {}, 0, 0};
-    const int captureStatus = captureMetadata(source, record, errors);
+    const auto greatestChunk = store.inspectChunks(catalog, errors);
+    if (!greatestChunk)
+        return 2;
+    Version record{};
+    record.file = *file;
+    record.number = *number;
+    if (!request.metadataOnly)
+        record.content.emplace();
+    const int captureStatus = captureVersion(source, store, *greatestChunk, record, errors);
     if (captureStatus != 0)
         return captureStatus;
 
@@ -735,7 +979,7 @@ int saveVersion(const CaptureSource& source, const Store& store, const Catalog& 
         errors << "Could not publish the version without replacement. The staged file was retained.\n";
         return 2;
     }
-    output << "Saved version metadata.\n";
+    output << (record.content ? "Saved version content.\n" : "Saved version metadata.\n");
     printVersion(record, output);
     return 0;
 }
@@ -797,7 +1041,7 @@ int execute(const Request& request, std::ostream& output, std::ostream& errors)
     if (!store.loadCatalog(catalog, errors))
         return 2;
     if (saving)
-        return saveVersion(source, store, catalog, request.file, output, errors);
+        return saveVersion(source, store, catalog, request, output, errors);
     if (request.action == Action::list)
     {
         listVersions(catalog, request, output);
@@ -826,7 +1070,7 @@ int runVersionCommand(int argc, const char* const argv[],
     const auto request = parseRequest(argc, argv);
     if (!request)
     {
-        errors << "Usage: folderflow --version-save <root> <relative-file> (--new | --file-id <id>)\n"
+        errors << "Usage: folderflow --version-save <root> <relative-file> (--new | --file-id <id>) [--metadata-only]\n"
                << "       folderflow --version-list <root> [--file-id <id> | --path <relative-file>]\n"
                << "       folderflow --version-show <root> <file-id> <version-number>\n"
                << "Use positive IDs with exactly 16 lowercase hexadecimal digits.\n";

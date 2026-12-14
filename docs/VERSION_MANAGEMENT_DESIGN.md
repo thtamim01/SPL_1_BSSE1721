@@ -8,8 +8,8 @@ and makes design choices explicit for review. [Requirements traceability](REQUIR
 ## Scope and implementation sequence
 
 This document retains the reviewed design and describes later planned behavior.
-The Phase 5.1 implementation is documented in the
-[persistent version metadata guide](../learnings/phase5-5.1-persistent-version-metadata.md).
+See the [Phase 5.1 metadata guide](../learnings/phase5-5.1-persistent-version-metadata.md)
+and the [Phase 5.2 chunk storage guide](../learnings/phase5-5.2-fixed-size-chunk-storage.md).
 
 | Milestone | Deliverable and exit condition |
 | --- | --- |
@@ -45,15 +45,21 @@ digits. Versions start at one per file. IDs are ordered numerically and
 checked before incrementing. A failed capture need not consume a visible
 version number.
 
-Future CLI contract. `show` loads one persistent record. Both `list` and
+The reviewed 5.2 milestone calls for new captures to write raw chunks and
+uses the existing save command syntax. Phase 5.2 therefore makes content
+capture the default and adds `--metadata-only` to retain the 5.1 behavior.
+Unflagged saves now copy source bytes into the root's protected store and
+print the chunked status. The Phase 5.1 executable rejects stores once
+`chunks/` exists, even though the marker and metadata-only manifests keep
+their V1 format. `show` loads one persistent record. Both `list` and
 `show` display a content status. Label `METADATA_ONLY` as **metadata only,
 no stored bytes**. It is a history record and is never offered as a restorable
 backup. Label `CHUNKED` as captured content whose payload still needs
 validation. Restore is a Phase 5.4 operation.
 
 ```text
-folderflow --version-save <root> <relative-file> --new
-folderflow --version-save <root> <relative-file> --file-id <id>
+folderflow --version-save <root> <relative-file> --new [--metadata-only]
+folderflow --version-save <root> <relative-file> --file-id <id> [--metadata-only]
 folderflow --version-list <root> [--file-id <id> | --path <relative-file>]
 folderflow --version-show <root> <file-id> <version-number>
 folderflow --version-restore <root> <file-id> <version-number> [--to <relative-file>]
@@ -222,6 +228,13 @@ agree. Require the final checksum and EOF, reject duplicate fields and extra
 rows, and impose a line bound consistent with the supported Win32 path range.
 Read incrementally and avoid allocating based only on an advertised count.
 Reject unknown format versions without modifying the store.
+Phase 5.2 bounds a single manifest to 262,144 chunk references, equivalent
+to 256 GiB of source content. A writer uses at most 48 bytes per chunk row,
+so this gives at most 12 MiB for the rows plus about 132 KiB of allowance
+for paths and the other fields. The capture checks the limit before writing
+any payload, and the loader enforces the same limit. This is a per-version
+policy for bounded parsing and metadata allocation on student machines.
+Total catalog memory depends on the number and size of versions.
 
 `MANIFEST_FNV64` covers the exact bytes from the header through the LF after
 `END`. The following checksum line ends in LF and is outside its own
