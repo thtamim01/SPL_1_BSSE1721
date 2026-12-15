@@ -1,4 +1,5 @@
 #include "../src/cli_dispatcher.hpp"
+#include "../src/version_store.hpp"
 
 #include <chrono>
 #include <filesystem>
@@ -857,6 +858,7 @@ int main()
         const auto marker = (alias.filename() / "store.ffv").u8string();
         check(run({"--scan", alias.u8string()}).status == 1 &&
               run({"--version-list", alias.u8string()}).status == 1 &&
+              run({"--version-chunks", alias.u8string()}).status == 1 &&
               run({"--version-save", root, marker, "--new"}).status == 1 &&
               run({"--quarantine", root, marker}, "YES\n").status == 1 &&
               readFile(store / "store.ffv") == "FOLDERFLOW_VERSION_STORE 1\n",
@@ -880,9 +882,15 @@ int main()
         ArchivePermissionBlock permission(history);
         const auto failed = run({"--version-save", root, "report.txt", "--file-id", "0000000000000001"});
         const auto orphan = store / "chunks" / "0000000000000002.bin";
+        const auto refsAfterFailure = run({"--version-chunks", root});
         check(failed.status == 2 && failed.errors.find("Could not publish the version") != std::string::npos &&
               readFile(original) == old && !fs::exists(next) && !fs::is_empty(store / "staging") &&
-              readFile(orphan) == "revised capture",
+              readFile(orphan) == "revised capture" && refsAfterFailure.status == 0 &&
+              refsAfterFailure.output.find("Chunk: 0000000000000001 | Bytes: 13 | References: 1") != std::string::npos &&
+              refsAfterFailure.output.find("Chunk: 0000000000000002") == std::string::npos &&
+              refsAfterFailure.output.find("Logical chunk references: 1\n") != std::string::npos &&
+              refsAfterFailure.output.find("Orphan chunk files: 1\n") != std::string::npos &&
+              refsAfterFailure.output.find("Orphan payload bytes (file lengths): 15\n") != std::string::npos,
               "A failed publication changed committed history or failed to retain the pending file");
         permission.restore();
 
@@ -920,6 +928,38 @@ int main()
         check(readFile(chunks / "0000000000000002.bin") == "changed",
               "Retry did not publish the expected bytes");
     });
+#ifdef FOLDERFLOW_VERSION_TESTING
+    test("colliding lookup keys preserve distinct bytes and real fingerprints", []
+    {
+        Fixture fixture;
+        const auto root = fixture.root.u8string();
+        const auto source = fixture.root / "report.txt";
+        const auto store = fixture.root / ".folderflow-versions";
+        const char* const args[]{"folderflow", "--version-save", root.c_str(), "report.txt", "--new"};
+        const auto saveWithCollision = [&]()
+        {
+            std::ostringstream output;
+            std::ostringstream errors;
+            const int status = folderflow::runVersionCommandWithCollidingBuckets(5, args, output, errors);
+            return Result{status, output.str(), errors.str()};
+        };
+
+        writeFile(source, "abc");
+        expectOutput(saveWithCollision(), "Chunk: 0000000000000001 3 e71fa2190541574b");
+        writeFile(source, "xyz");
+        expectOutput(saveWithCollision(), "Chunk: 0000000000000002 3 bff4aa198026f420");
+        expectOutput(saveWithCollision(), "Chunk: 0000000000000002 3 bff4aa198026f420");
+        check(readFile(store / "chunks" / "0000000000000001.bin") == "abc" &&
+              readFile(store / "chunks" / "0000000000000002.bin") == "xyz" &&
+              !fs::exists(store / "chunks" / "0000000000000003.bin"),
+              "The collision caused distinct bytes to be merged or equal bytes to be stored again");
+        const auto report = run({"--version-chunks", root});
+        check(report.status == 0 &&
+              report.output.find("Chunk: 0000000000000001 | Bytes: 3 | References: 1") != std::string::npos &&
+              report.output.find("Chunk: 0000000000000002 | Bytes: 3 | References: 2") != std::string::npos,
+              "Colliding buckets changed the reference counts");
+    });
+#endif
 #endif
 
     std::cout << "CLI RESULT: " << passed << " passed, " << failed << " failed, "

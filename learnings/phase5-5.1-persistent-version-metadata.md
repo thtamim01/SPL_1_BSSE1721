@@ -46,7 +46,7 @@ when a path was reused. The path filter never chooses a history for a save.
 ## Source map
 
 The line numbers below refer to the Phase 5.1 checkpoint. See the
-[current version store source map](phase5-5.2-fixed-size-chunk-storage.md#source-map)
+[current version store source map](phase5-5.3-chunk-deduplication-and-reference-counting.md#source-map)
 for the updated implementation.
 
 | Area | Function or entry point |

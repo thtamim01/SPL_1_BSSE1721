@@ -8,8 +8,9 @@ and makes design choices explicit for review. [Requirements traceability](REQUIR
 ## Scope and implementation sequence
 
 This document retains the reviewed design and describes later planned behavior.
-See the [Phase 5.1 metadata guide](../learnings/phase5-5.1-persistent-version-metadata.md)
-and the [Phase 5.2 chunk storage guide](../learnings/phase5-5.2-fixed-size-chunk-storage.md).
+See the [Phase 5.1 metadata guide](../learnings/phase5-5.1-persistent-version-metadata.md),
+the [Phase 5.2 chunk storage guide](../learnings/phase5-5.2-fixed-size-chunk-storage.md)
+and the [Phase 5.3 reuse guide](../learnings/phase5-5.3-chunk-deduplication-and-reference-counting.md).
 
 | Milestone | Deliverable and exit condition |
 | --- | --- |
@@ -62,6 +63,7 @@ folderflow --version-save <root> <relative-file> --new [--metadata-only]
 folderflow --version-save <root> <relative-file> --file-id <id> [--metadata-only]
 folderflow --version-list <root> [--file-id <id> | --path <relative-file>]
 folderflow --version-show <root> <file-id> <version-number>
+folderflow --version-chunks <root>
 folderflow --version-restore <root> <file-id> <version-number> [--to <relative-file>]
 ```
 
@@ -366,6 +368,13 @@ in every valid, committed live manifest. For example, `[7, 7, 9]` and `[7]`
 give counts `7 → 3` and `9 → 1`. Metadata-only records and staging files
 contribute zero. Check count increments for overflow. The count map can be
 rebuilt after a restart and needs no persistent increment/decrement file.
+The read-only `--version-chunks` command exposes the count and recorded
+length for each referenced ID. It inventories ordinary chunk files using
+file metadata to report present and missing references, length mismatches,
+and orphan objects. Its payload totals are sums of file lengths. They
+exclude staging files, manifests, and filesystem allocation overhead.
+It does not read or verify payload bytes. Recognised orphan IDs remain
+outside the reuse index and the logical reference counts.
 
 Reclamation in 5.5 defaults to a read-only plan. For a confirmed reclaim,
 take the lock and rebuild the plan. Finish enumeration and validate all

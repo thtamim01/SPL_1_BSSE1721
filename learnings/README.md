@@ -27,6 +27,7 @@ Recorded Linux results and new Windows execution must be identified separately.
 - [Phase 4.6C — Repeatable organization and safe undo](phase4-4.6c-repeatable-organization-and-undo.md)
 - [Phase 5.1 — Persistent version metadata](phase5-5.1-persistent-version-metadata.md)
 - [Phase 5.2 — Fixed-size chunk storage](phase5-5.2-fixed-size-chunk-storage.md)
+- [Phase 5.3 — Chunk deduplication and reference counting](phase5-5.3-chunk-deduplication-and-reference-counting.md)
 
 Current references are the [development roadmap](../docs/DEVELOPMENT_ROADMAP.md),
 [requirements traceability matrix](../docs/REQUIREMENTS_TRACEABILITY.md) and

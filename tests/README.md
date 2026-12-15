@@ -90,7 +90,7 @@ confirmation, cancellation, listing, restoration and command compatibility.
 No test uses personal files. Read reported PASS, FAIL and SKIP counts separately.
 See the [Windows verification guide](../learnings/phase4-4.5a-safe-quarantine.md#try-it-in-windows-powershell).
 
-## Version metadata and fixed-size chunks
+## Version metadata, fixed-size chunks and verified reuse
 
 `scripts/test.ps1` runs `version_metadata_tests.ps1` against the freshly built
 executable on local Windows NTFS. Each command is a separate process. The
@@ -98,6 +98,12 @@ suite checks exact manifest bytes, reload, explicit rename continuation, path
 reuse, empty records, invalid and exhausted IDs, malformed records, staging,
 locks, and protection across ordinary workflows. It compares binary chunks
 against the source across empty, short, boundary and multi-chunk files.
-Dispatcher cases exercise Windows 8.3 aliases and retries after denied
-chunk and manifest publication.
-[Recorded Windows evidence](../learnings/phase5-5.2-fixed-size-chunk-storage.md#windows-verification)
+The suite also verifies reuse across captures and histories, counting
+repeated references, corrupt-candidate rejection and old record
+compatibility. Dispatcher cases exercise Windows 8.3 aliases and retry
+after denied chunk and manifest publication. Only the dispatcher test
+build enables the forced lookup-bucket collision fixture. It leaves the
+actual stored and checked fingerprints intact. Report cases distinguish
+logical references, missing and wrong-length objects, orphan file bytes,
+and incomplete staging files.
+[Recorded Windows evidence](../learnings/phase5-5.3-chunk-deduplication-and-reference-counting.md#windows-verification)

@@ -174,3 +174,22 @@
   A sparse file one byte over 256 GiB was refused before any chunk or
   manifest publication. The Windows rerun recorded 140 effective passes,
   0 failures and 9 skips.
+
+## 15 December 2026 — Phase 5.3 chunk deduplication and reference counting
+
+- Started from `258525601de1ce4960343a8b2f946eac9d23c477` on
+  `phase5/5.3-chunk-deduplication-and-reference-counting`. Reuse requires
+  matching bytes after candidate validation. Existing V1 records and raw
+  objects remain intact.
+- Rebuild counts from each occurrence in published manifests. The
+  `--version-chunks` report exposes those counts. Failed saves can leave
+  unreferenced objects that do not enter the reuse index.
+- Built with MSYS2 GCC 16.1.0. All eight Windows suites recorded 144
+  effective passes, 0 failures and 9 skips. The three-version demo held
+  six logical references in four physical chunks totaling 2,097,158
+  payload bytes. [Phase 5.3 learning guide](../learnings/phase5-5.3-chunk-deduplication-and-reference-counting.md)
+- The final audit separated logical references, missing and present objects,
+  length mismatches, and orphan file bytes in the read-only report. The
+  forced-collision fixture passed, and its test entry point was absent
+  from the production binary. The Windows rerun recorded 145 effective
+  passes, 0 failures and 9 skips.

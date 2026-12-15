@@ -36,6 +36,7 @@ namespace
 {
 namespace fs = std::filesystem;
 using Id = std::uint64_t;
+using BucketFingerprint = std::uint64_t (*)(std::uint64_t);
 constexpr std::string_view storeHeader = "FOLDERFLOW_VERSION_STORE 1\n";
 constexpr std::string_view manifestHeader = "FOLDERFLOW_VERSION 1";
 constexpr std::size_t chunkSize = 1024 * 1024;
@@ -300,10 +301,16 @@ struct Version
     std::optional<Content> content;
 };
 
+struct ChunkReference
+{
+    Chunk chunk;
+    std::uint64_t count = 0;
+};
+
 struct Catalog
 {
     std::map<Id, std::map<Id, Version>> histories;
-    std::map<Id, Chunk> references;
+    std::map<Id, ChunkReference> references;
 };
 
 std::uint64_t chunkCount(std::uint64_t size)
@@ -498,6 +505,30 @@ bool publishFile(const fs::path& temporary, const fs::path& destination)
 }
 
 enum class StoreState { missing, ready, invalid };
+enum class ChunkInspection { save, report };
+
+std::uint64_t joinWords(DWORD high, DWORD low)
+{
+    return (static_cast<std::uint64_t>(high) << 32) | low;
+}
+
+bool checkedAdd(std::uint64_t& total, std::uint64_t value)
+{
+    if (value > std::numeric_limits<std::uint64_t>::max() - total)
+        return false;
+    total += value;
+    return true;
+}
+
+struct ChunkInventory
+{
+    Id greatest = 0;
+    std::uint64_t referenced = 0;
+    std::uint64_t orphans = 0;
+    std::uint64_t lengthMismatches = 0;
+    std::uint64_t referencedBytes = 0;
+    std::uint64_t orphanBytes = 0;
+};
 
 class Store
 {
@@ -588,45 +619,70 @@ public:
         return pathKind(chunks()) == PathKind::directory || CreateDirectoryW(chunks().c_str(), nullptr);
     }
 
-    std::optional<Id> inspectChunks(const Catalog& catalog, std::ostream& errors) const
+    std::optional<ChunkInventory> inspectChunks(const Catalog& catalog, ChunkInspection purpose,
+                                                std::ostream& errors) const
     {
-        Id greatest = catalog.references.empty() ? 0 : catalog.references.rbegin()->first;
-        if (pathKind(chunks()) == PathKind::missing)
-            return greatest;
+        ChunkInventory inventory;
+        if (!catalog.references.empty())
+            inventory.greatest = catalog.references.rbegin()->first;
+        const auto kind = pathKind(chunks());
+        if (kind == PathKind::missing && catalog.references.empty())
+            return inventory;
+        if (kind != PathKind::directory)
+        {
+            errors << "The chunk directory is missing or unsafe.\n";
+            return {};
+        }
 
-        std::size_t found = 0;
+        const bool saving = purpose == ChunkInspection::save;
+        const DWORD access = saving ? GENERIC_READ : FILE_READ_ATTRIBUTES;
+        const DWORD sharing = saving ? FILE_SHARE_READ : FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         for (const auto& entry : fs::directory_iterator(chunks()))
         {
             const auto leaf = entry.path().filename();
             const auto id = leaf.extension() == ".bin" ? parseId(leaf.stem().generic_u8string())
                                                        : std::nullopt;
-            const Handle file(CreateFileW(entry.path().c_str(), GENERIC_READ, FILE_SHARE_READ,
+            const Handle file(CreateFileW(entry.path().c_str(), access, sharing,
                                           nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
             BY_HANDLE_FILE_INFORMATION info{};
-            if (!id || !fileInformation(file, info, true) || info.nFileSizeHigh != 0 ||
-                info.nFileSizeLow == 0 || info.nFileSizeLow > chunkSize)
+            if (!id || !fileInformation(file, info, true))
             {
                 errors << "Invalid or unreadable chunk object: " << leaf.generic_u8string() << '\n';
                 return {};
             }
-            const auto reference = catalog.references.find(*id);
-            if (reference != catalog.references.end())
+            const auto length = joinWords(info.nFileSizeHigh, info.nFileSizeLow);
+            if (saving && (length == 0 || length > chunkSize))
             {
-                if (reference->second.length != info.nFileSizeLow)
+                errors << "Invalid chunk object length: " << leaf.generic_u8string() << '\n';
+                return {};
+            }
+            const auto reference = catalog.references.find(*id);
+            const bool referenced = reference != catalog.references.end();
+            auto& count = referenced ? inventory.referenced : inventory.orphans;
+            auto& bytes = referenced ? inventory.referencedBytes : inventory.orphanBytes;
+            ++count;
+            if (!saving && !checkedAdd(bytes, length))
+            {
+                errors << "Chunk payload byte total is out of range.\n";
+                return {};
+            }
+            if (referenced && reference->second.chunk.length != length)
+            {
+                if (saving)
                 {
                     errors << "Stored chunk length differs from the manifest: " << hexId(*id) << '\n';
                     return {};
                 }
-                ++found;
+                ++inventory.lengthMismatches;
             }
-            greatest = std::max(greatest, *id);
+            inventory.greatest = std::max(inventory.greatest, *id);
         }
-        if (found != catalog.references.size())
+        if (saving && inventory.referenced != catalog.references.size())
         {
             errors << "One or more manifest chunk objects are missing.\n";
             return {};
         }
-        return greatest;
+        return inventory;
     }
 
 private:
@@ -638,10 +694,13 @@ private:
             return false;
         for (const auto& chunk : record.content->chunks)
         {
-            const auto [entry, inserted] = catalog.references.emplace(chunk.id, chunk);
-            if (!inserted && (entry->second.length != chunk.length ||
-                              entry->second.fingerprint != chunk.fingerprint))
+            const auto [entry, inserted] = catalog.references.try_emplace(chunk.id, ChunkReference{chunk});
+            auto& reference = entry->second;
+            if ((!inserted && (reference.chunk.length != chunk.length ||
+                               reference.chunk.fingerprint != chunk.fingerprint)) ||
+                reference.count == std::numeric_limits<std::uint64_t>::max())
                 return false;
+            ++reference.count;
         }
         return true;
     }
@@ -689,11 +748,6 @@ private:
     Handle lock_;
 };
 
-std::uint64_t joinWords(DWORD high, DWORD low)
-{
-    return (static_cast<std::uint64_t>(high) << 32) | low;
-}
-
 struct CaptureSource
 {
     Handle file;
@@ -734,16 +788,95 @@ bool storeChunk(const Store& store, const Chunk& chunk, std::string_view bytes)
            publishFile(pending, store.chunks() / (hexId(chunk.id) + ".bin"));
 }
 
-bool captureChunks(const Handle& file, std::uint64_t size, const Store& store, Id greatest,
+bool sameChunkBytes(std::string_view stored, std::string_view incoming)
+{
+    if (stored.size() != incoming.size())
+        return false;
+    for (std::size_t i = 0; i < stored.size(); ++i)
+        if (stored[i] != incoming[i])
+            return false;
+    return true;
+}
+
+class ChunkPool
+{
+public:
+    ChunkPool(const Store& store, const Catalog& catalog, Id greatest, BucketFingerprint bucketFingerprint)
+        : store_(store), catalog_(catalog), greatest_(greatest), bucketFingerprint_(bucketFingerprint) {}
+
+    bool prepare()
+    {
+        if (!store_.prepareChunks())
+            return false;
+        for (const auto& [id, reference] : catalog_.references)
+            candidates_[keyFor(reference.chunk)].push_back(id);
+        return true;
+    }
+
+    std::optional<Chunk> findOrStore(std::string_view bytes, std::ostream& errors)
+    {
+        Chunk incoming{0, bytes.size(), appendFnv1a(fnv1aOffset, bytes)};
+        auto& bucket = candidates_[keyFor(incoming)];
+        for (const auto id : bucket)
+        {
+            const auto committed = catalog_.references.find(id);
+            const auto& candidate = committed != catalog_.references.end()
+                ? committed->second.chunk : newChunks_.at(id);
+            const auto stored = readInternalFile(store_.chunks() / (hexId(id) + ".bin"), bytes.size());
+            if (!stored || stored->size() != candidate.length ||
+                appendFnv1a(fnv1aOffset, *stored) != candidate.fingerprint)
+            {
+                errors << "Could not validate candidate chunk " << hexId(id) << ".\n";
+                return {};
+            }
+            if (sameChunkBytes(*stored, bytes))
+                return candidate;
+        }
+
+        const auto id = nextId(greatest_);
+        if (!id)
+        {
+            errors << "Chunk identifier range exhausted.\n";
+            return {};
+        }
+        incoming.id = *id;
+        if (!storeChunk(store_, incoming, bytes))
+        {
+            errors << "Could not write, validate or publish chunk " << hexId(*id)
+                   << " without replacement.\n";
+            return {};
+        }
+        greatest_ = *id;
+        newChunks_.emplace(*id, incoming);
+        bucket.push_back(*id);
+        return incoming;
+    }
+
+private:
+    using Key = std::pair<std::uint64_t, std::uint64_t>;
+
+    Key keyFor(const Chunk& chunk) const
+    {
+        return {chunk.length, bucketFingerprint_(chunk.fingerprint)};
+    }
+
+    const Store& store_;
+    const Catalog& catalog_;
+    Id greatest_;
+    BucketFingerprint bucketFingerprint_;
+    std::map<Key, std::vector<Id>> candidates_;
+    std::map<Id, Chunk> newChunks_;
+};
+
+bool captureChunks(const Handle& file, std::uint64_t size, ChunkPool& pool,
                    Content& content, std::ostream& errors)
 {
-    const auto count = chunkCount(size);
-    if (count > maxChunksPerVersion || count > std::numeric_limits<Id>::max() - greatest)
+    if (chunkCount(size) > maxChunksPerVersion)
     {
-        errors << "Chunk count limit or chunk identifier range exhausted.\n";
+        errors << "Chunk count limit exceeded.\n";
         return false;
     }
-    if (!store.prepareChunks())
+    if (!pool.prepare())
     {
         errors << "Could not create the chunk storage directory.\n";
         return false;
@@ -767,15 +900,11 @@ bool captureChunks(const Handle& file, std::uint64_t size, const Store& store, I
             filled += read;
         }
         const std::string_view bytes(buffer.data(), filled);
-        const Chunk chunk{++greatest, filled, appendFnv1a(fnv1aOffset, bytes)};
-        if (!storeChunk(store, chunk, bytes))
-        {
-            errors << "Could not write, validate or publish chunk " << hexId(chunk.id)
-                   << " without replacement.\n";
+        const auto chunk = pool.findOrStore(bytes, errors);
+        if (!chunk)
             return false;
-        }
         content.fingerprint = appendFnv1a(content.fingerprint, bytes);
-        content.chunks.push_back(chunk);
+        content.chunks.push_back(*chunk);
         remaining -= filled;
     }
     DWORD extra = 0;
@@ -802,7 +931,7 @@ std::uintmax_t countSourceBytes(const Handle& file, std::uint64_t remaining, std
     }, error);
 }
 
-int captureVersion(const CaptureSource& source, const Store& store, Id greatestChunk,
+int captureVersion(const CaptureSource& source, ChunkPool& pool,
                    Version& version, std::ostream& errors)
 {
     BY_HANDLE_FILE_INFORMATION before{};
@@ -814,7 +943,7 @@ int captureVersion(const CaptureSource& source, const Store& store, Id greatestC
     const auto expectedSize = joinWords(before.nFileSizeHigh, before.nFileSizeLow);
     if (version.content)
     {
-        if (!captureChunks(source.file, expectedSize, store, greatestChunk, *version.content, errors))
+        if (!captureChunks(source.file, expectedSize, pool, *version.content, errors))
             return 2;
     }
     else
@@ -864,7 +993,7 @@ void printVersion(const Version& record, std::ostream& output)
     output << "File FNV-1a: " << hexId(record.content->fingerprint) << '\n';
 }
 
-enum class Action { save, list, show };
+enum class Action { save, list, show, chunks };
 
 struct Request
 {
@@ -927,11 +1056,30 @@ std::optional<Request> parseRequest(int argc, const char* const argv[])
         if (result.file && result.number)
             return result;
     }
+    if (command == "--version-chunks" && argc == 3)
+    {
+        result.action = Action::chunks;
+        return result;
+    }
     return {};
 }
 
+bool referenceCountsFit(const Content& content, const Catalog& catalog)
+{
+    std::map<Id, std::uint64_t> pending;
+    for (const auto& chunk : content.chunks)
+    {
+        const auto committed = catalog.references.find(chunk.id);
+        if (committed != catalog.references.end() &&
+            ++pending[chunk.id] > std::numeric_limits<std::uint64_t>::max() - committed->second.count)
+            return false;
+    }
+    return true;
+}
+
 int saveVersion(const CaptureSource& source, const Store& store, const Catalog& catalog,
-                const Request& request, std::ostream& output, std::ostream& errors)
+                const Request& request, BucketFingerprint bucketFingerprint,
+                std::ostream& output, std::ostream& errors)
 {
     const auto requestedId = request.file;
     const auto existing = requestedId ? catalog.histories.find(*requestedId) : catalog.histories.end();
@@ -948,17 +1096,23 @@ int saveVersion(const CaptureSource& source, const Store& store, const Catalog& 
         errors << "Version store identifier range exhausted.\n";
         return 2;
     }
-    const auto greatestChunk = store.inspectChunks(catalog, errors);
-    if (!greatestChunk)
+    const auto inventory = store.inspectChunks(catalog, ChunkInspection::save, errors);
+    if (!inventory)
         return 2;
     Version record{};
     record.file = *file;
     record.number = *number;
     if (!request.metadataOnly)
         record.content.emplace();
-    const int captureStatus = captureVersion(source, store, *greatestChunk, record, errors);
+    ChunkPool pool(store, catalog, inventory->greatest, bucketFingerprint);
+    const int captureStatus = captureVersion(source, pool, record, errors);
     if (captureStatus != 0)
         return captureStatus;
+    if (record.content && !referenceCountsFit(*record.content, catalog))
+    {
+        errors << "Chunk reference count range exhausted.\n";
+        return 2;
+    }
 
     const auto directory = store.files() / hexId(record.file);
     if (!requestedId && !CreateDirectoryW(directory.c_str(), nullptr))
@@ -1007,7 +1161,44 @@ void listVersions(const Catalog& catalog, const Request& request, std::ostream& 
         output << "No matching versions.\n";
 }
 
-int execute(const Request& request, std::ostream& output, std::ostream& errors)
+int reportChunks(const Store& store, const Catalog& catalog, std::ostream& output, std::ostream& errors)
+{
+    const auto inventory = store.inspectChunks(catalog, ChunkInspection::report, errors);
+    if (!inventory)
+        return 2;
+    std::uint64_t logical = 0;
+    for (const auto& entry : catalog.references)
+    {
+        if (!checkedAdd(logical, entry.second.count))
+        {
+            errors << "Logical chunk reference total is out of range.\n";
+            return 2;
+        }
+    }
+    auto payloadBytes = inventory->referencedBytes;
+    if (!checkedAdd(payloadBytes, inventory->orphanBytes))
+    {
+        errors << "Chunk payload byte total is out of range.\n";
+        return 2;
+    }
+    output << "Committed chunk references (payloads not checked):\n";
+    for (const auto& [id, reference] : catalog.references)
+        output << "Chunk: " << hexId(id) << " | Bytes: " << reference.chunk.length
+               << " | References: " << reference.count << '\n';
+    output << "Logical chunk references: " << logical
+           << "\nReferenced chunk IDs: " << catalog.references.size()
+           << "\nReferenced chunk files present: " << inventory->referenced
+           << "\nMissing referenced chunk files: " << catalog.references.size() - inventory->referenced
+           << "\nReferenced chunk files with length mismatch: " << inventory->lengthMismatches
+           << "\nOrphan chunk files: " << inventory->orphans
+           << "\nReferenced payload bytes (file lengths): " << inventory->referencedBytes
+           << "\nOrphan payload bytes (file lengths): " << inventory->orphanBytes
+           << "\nTotal chunk payload bytes (file lengths): " << payloadBytes << '\n';
+    return 0;
+}
+
+int execute(const Request& request, BucketFingerprint bucketFingerprint,
+            std::ostream& output, std::ostream& errors)
 {
     const auto root = resolveRoot(request.root);
     if (!root)
@@ -1029,7 +1220,7 @@ int execute(const Request& request, std::ostream& output, std::ostream& errors)
         return 2;
     if (state == StoreState::missing)
     {
-        if (request.action == Action::list)
+        if (request.action == Action::list || request.action == Action::chunks)
         {
             output << "No version store exists for this root.\n";
             return 0;
@@ -1041,7 +1232,9 @@ int execute(const Request& request, std::ostream& output, std::ostream& errors)
     if (!store.loadCatalog(catalog, errors))
         return 2;
     if (saving)
-        return saveVersion(source, store, catalog, request, output, errors);
+        return saveVersion(source, store, catalog, request, bucketFingerprint, output, errors);
+    if (request.action == Action::chunks)
+        return reportChunks(store, catalog, output, errors);
     if (request.action == Action::list)
     {
         listVersions(catalog, request, output);
@@ -1060,31 +1253,47 @@ int execute(const Request& request, std::ostream& output, std::ostream& errors)
     errors << "The requested version does not exist.\n";
     return 1;
 }
-}
-#endif
-
-int runVersionCommand(int argc, const char* const argv[],
-                      std::ostream& output, std::ostream& errors)
+int runVersionCommandWithBuckets(int argc, const char* const argv[], BucketFingerprint bucketFingerprint,
+                                 std::ostream& output, std::ostream& errors)
 {
-#ifdef _WIN32
     const auto request = parseRequest(argc, argv);
     if (!request)
     {
         errors << "Usage: folderflow --version-save <root> <relative-file> (--new | --file-id <id>) [--metadata-only]\n"
                << "       folderflow --version-list <root> [--file-id <id> | --path <relative-file>]\n"
                << "       folderflow --version-show <root> <file-id> <version-number>\n"
+               << "       folderflow --version-chunks <root>\n"
                << "Use positive IDs with exactly 16 lowercase hexadecimal digits.\n";
         return 1;
     }
     try
     {
-        return execute(*request, output, errors);
+        return execute(*request, bucketFingerprint, output, errors);
     }
     catch (const std::runtime_error& error)
     {
         errors << "Version store operation stopped: " << error.what() << '\n';
         return 2;
     }
+}
+}
+
+#ifdef FOLDERFLOW_VERSION_TESTING
+int runVersionCommandWithCollidingBuckets(int argc, const char* const argv[],
+                                          std::ostream& output, std::ostream& errors)
+{
+    return runVersionCommandWithBuckets(argc, argv, [](std::uint64_t) -> std::uint64_t { return 0; },
+                                        output, errors);
+}
+#endif
+#endif
+
+int runVersionCommand(int argc, const char* const argv[],
+                      std::ostream& output, std::ostream& errors)
+{
+#ifdef _WIN32
+    return runVersionCommandWithBuckets(argc, argv, [](std::uint64_t value) { return value; },
+                                        output, errors);
 #else
     (void)argc;
     (void)argv;

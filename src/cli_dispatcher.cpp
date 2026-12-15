@@ -44,7 +44,8 @@ int runCommand(int argc, const char* const argv[], std::istream& consoleInput,
 {
     const std::string command = argv[1];
 
-    if (command == "--version-save" || command == "--version-list" || command == "--version-show")
+    if (command == "--version-save" || command == "--version-list" ||
+        command == "--version-show" || command == "--version-chunks")
         return runVersionCommand(argc, argv, consoleOutput, consoleErrors);
 
     if (command == "--quarantine" || command == "--restore-quarantine")
@@ -392,6 +393,7 @@ int runCommand(int argc, const char* const argv[], std::istream& consoleInput,
               << "  folderflow --version-save <root> <relative-file> (--new | --file-id <id>) [--metadata-only]\n"
               << "  folderflow --version-list <root> [--file-id <id> | --path <relative-file>]\n"
               << "  folderflow --version-show <root> <file-id> <version-number>\n"
+              << "  folderflow --version-chunks <root>\n"
               << "  folderflow --evaluate-rules <folder> <config-file>\n"
               << "  folderflow --dry-run <folder> <config-file>\n"
               << "  folderflow --organize <folder> <config-file>\n"

@@ -58,6 +58,11 @@ function New-SavedFixture {
     $root
 }
 
+function Assert-ChunkReferences($Report, [string[]]$ExpectedRows) {
+    $actual = @(($Report.Output -split "`n") | Where-Object { $_ -clike 'Chunk: *' })
+    Assert-Version ($Report.Status -eq 0 -and ($actual -join "`n") -ceq ($ExpectedRows -join "`n")) $Report.Output
+}
+
 try {
     foreach ($length in @(0, 3, 1MB, (1MB + 3), 3MB)) {
         Test-VersionCase "chunked capture preserves $length binary bytes in order after restart" {
@@ -123,8 +128,76 @@ try {
         Assert-Version ([IO.File]::ReadAllText((Join-Path $history "$secondId.ffv")) -ceq $expected -and
                         [IO.File]::ReadAllText((Join-Path $history "$firstId.ffv")) -ceq $old) 'The manifest differs from the design or changed the metadata record'
         $third = Invoke-Version @('--version-save', $root, 'notes/outline.txt', '--file-id', $firstId)
-        Assert-Version ($third.Status -eq 0 -and $third.Output.Contains('Chunk: 0000000000000003 ') -and
-                        $third.Output.Contains('Chunk: 0000000000000004 ')) 'An identical capture reused a chunk ID'
+        Assert-Version ($third.Status -eq 0 -and $third.Output.Contains("Chunk: $firstId ") -and
+                        $third.Output.Contains("Chunk: $secondId ")) 'An identical capture failed to reuse the original IDs'
+        Assert-ChunkReferences (Invoke-Version @('--version-chunks', $root)) @(
+            "Chunk: $firstId | Bytes: 1048576 | References: 2"
+            "Chunk: $secondId | Bytes: 3 | References: 2")
+    }
+
+    Test-VersionCase 'repeat references, partial edits and separate histories share chunks across invocations' {
+        $root = New-VersionFixture
+        $source = Join-Path $root 'report.txt'
+        $block = [string]::new([char]'A', 1MB)
+        Write-VersionInput $source ($block + $block + 'abc')
+        $first = Invoke-Version @('--version-save', $root, 'report.txt', '--new')
+        Assert-Version ($first.Status -eq 0) $first.Output
+        $ordered = @($first.Output -split "`n" | Where-Object { $_ -clike 'Chunk: *' })
+        Assert-Version ($ordered.Count -eq 3 -and $ordered[0] -ceq $ordered[1] -and
+                        $ordered[2].StartsWith("Chunk: $secondId 3 ")) 'The first manifest did not retain two references to the same block'
+        Assert-ChunkReferences (Invoke-Version @('--version-chunks', $root)) @(
+            "Chunk: $firstId | Bytes: 1048576 | References: 2"
+            "Chunk: $secondId | Bytes: 3 | References: 1")
+
+        $copy = Join-Path $root 'copy.txt'
+        [IO.File]::Copy($source, $copy)
+        $secondHistory = Invoke-Version @('--version-save', $root, 'copy.txt', '--new')
+        Assert-Version ($secondHistory.Status -eq 0 -and $secondHistory.Output.Contains("File ID: $secondId")) $secondHistory.Output
+        Write-VersionInput $source ($block + $block + 'def')
+        $edit = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
+        Assert-Version ($edit.Status -eq 0 -and $edit.Output.Contains('Chunk: 0000000000000003 3 ')) $edit.Output
+        $show = Invoke-Version @('--version-show', $root, $firstId, $secondId)
+        $editedRows = @($show.Output -split "`n" | Where-Object { $_ -clike 'Chunk: *' })
+        Assert-Version ($show.Status -eq 0 -and $editedRows.Count -eq 3 -and
+                        $editedRows[0] -ceq $ordered[0] -and $editedRows[1] -ceq $ordered[1] -and
+                        $editedRows[2].StartsWith('Chunk: 0000000000000003 3 ')) $show.Output
+        $metadata = Invoke-Version @('--version-save', $root, 'copy.txt', '--file-id', $secondId, '--metadata-only')
+        Write-VersionInput (Join-Path $root 'empty.txt') ''
+        $empty = Invoke-Version @('--version-save', $root, 'empty.txt', '--new')
+        Assert-Version ($metadata.Status -eq 0 -and $empty.Status -eq 0 -and $empty.Output.Contains('Chunks: 0')) ($metadata.Output + $empty.Output)
+        Assert-ChunkReferences (Invoke-Version @('--version-chunks', $root)) @(
+            "Chunk: $firstId | Bytes: 1048576 | References: 6"
+            "Chunk: $secondId | Bytes: 3 | References: 2"
+            'Chunk: 0000000000000003 | Bytes: 3 | References: 1')
+        Assert-Version (@(Get-ChildItem -LiteralPath (Join-Path $root '.folderflow-versions/chunks') -File).Count -eq 3) 'Only three distinct objects should exist'
+    }
+
+    Test-VersionCase 'identical physical chunks from Phase 5.2 are preserved and counted separately' {
+        $root = New-VersionFixture
+        Write-VersionInput (Join-Path $root 'report.txt') 'abc'
+        $first = Invoke-Version @('--version-save', $root, 'report.txt', '--new')
+        Assert-Version ($first.Status -eq 0) $first.Output
+        $store = Join-Path $root '.folderflow-versions'
+        $history = Join-Path $store "files/$firstId"
+        $firstRecord = Join-Path $history "$firstId.ffv"
+        $old = [IO.File]::ReadAllText($firstRecord)
+        $legacy = @('FOLDERFLOW_VERSION 1', "FILE $firstId", "VERSION $secondId", 'PATH "report.txt"',
+                    'NAME "report.txt"', 'SIZE 3', 'MTIME_FILETIME 134417772000000000', 'CONTENT CHUNKED',
+                    'CHUNK_SIZE 1048576', 'CHUNKS 1', "CHUNK $secondId 3 e71fa2190541574b",
+                    'FILE_FNV64 e71fa2190541574b', 'END', 'MANIFEST_FNV64 2d9d14790f2556fc', '') -join "`n"
+        $legacyPath = Join-Path $history "$secondId.ffv"
+        $legacyChunk = Join-Path $store "chunks/$secondId.bin"
+        Write-VersionInput $legacyChunk 'abc'
+        [IO.File]::WriteAllText($legacyPath, $legacy, [Text.Encoding]::ASCII)
+        $third = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
+        Assert-Version ($third.Status -eq 0 -and $third.Output.Contains("Chunk: $firstId ") -and
+                        [IO.File]::ReadAllText($firstRecord) -ceq $old -and
+                        [IO.File]::ReadAllText($legacyPath) -ceq $legacy -and
+                        [IO.File]::ReadAllText($legacyChunk) -ceq 'abc' -and
+                        @(Get-ChildItem -LiteralPath (Join-Path $store 'chunks') -File).Count -eq 2) $third.Output
+        Assert-ChunkReferences (Invoke-Version @('--version-chunks', $root)) @(
+            "Chunk: $firstId | Bytes: 3 | References: 2"
+            "Chunk: $secondId | Bytes: 3 | References: 1")
     }
 
     Test-VersionCase 'existing orphan objects and incomplete staging files are retained without reusing IDs' {
@@ -133,18 +206,23 @@ try {
         $chunks = (New-Item -ItemType Directory -Path (Join-Path $store 'chunks')).FullName
         $orphan = Join-Path $chunks '0000000000000005.bin'
         $partial = Join-Path $store 'staging/stage-0123456789abcdef0123456789abcdef.tmp'
-        Write-VersionInput $orphan 'occupied'
+        Write-VersionInput $orphan 'abc'
         Write-VersionInput $partial 'incomplete'
         $saved = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
         Assert-Version ($saved.Status -eq 0 -and $saved.Output.Contains('Chunk: 0000000000000006 ') -and
-                        [IO.File]::ReadAllText($orphan) -ceq 'occupied' -and
+                        [IO.File]::ReadAllText($orphan) -ceq 'abc' -and
                         [IO.File]::ReadAllText($partial) -ceq 'incomplete') $saved.Output
         $max = Join-Path $chunks 'ffffffffffffffff.bin'
         Write-VersionInput $max 'maximum'
+        $reuse = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
+        Assert-Version ($reuse.Status -eq 0 -and $reuse.Output.Contains('Chunk: 0000000000000006 ')) $reuse.Output
+        Write-VersionInput (Join-Path $root 'report.txt') 'xyz'
         $failed = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
         Assert-Version ($failed.Status -eq 2 -and $failed.Output.Contains('range exhausted') -and
                         [IO.File]::ReadAllText($max) -ceq 'maximum' -and
-                        @(Get-ChildItem -LiteralPath (Join-Path $store "files/$firstId") -File).Count -eq 2) $failed.Output
+                        @(Get-ChildItem -LiteralPath (Join-Path $store "files/$firstId") -File).Count -eq 3) $failed.Output
+        Assert-ChunkReferences (Invoke-Version @('--version-chunks', $root)) @(
+            'Chunk: 0000000000000006 | Bytes: 3 | References: 2')
     }
 
     Test-VersionCase 'missing payload blocks saves while list still reports the captured manifest' {
@@ -153,9 +231,49 @@ try {
         $chunk = Join-Path $root ".folderflow-versions/chunks/$firstId.bin"
         [IO.File]::Delete($chunk)
         $listing = Invoke-Version @('--version-list', $root)
+        $report = Invoke-Version @('--version-chunks', $root)
         $failed = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
         Assert-Version ($listing.Status -eq 0 -and $listing.Output.Contains('payload not checked') -and
+                        $report.Status -eq 0 -and $report.Output.Contains('Logical chunk references: 1') -and
+                        $report.Output.Contains('Referenced chunk files present: 0') -and
+                        $report.Output.Contains('Missing referenced chunk files: 1') -and
+                        $report.Output.Contains('Total chunk payload bytes (file lengths): 0') -and
                         $failed.Status -eq 2 -and $failed.Output.Contains('chunk objects are missing')) ($listing.Output + $failed.Output)
+    }
+
+    Test-VersionCase 'chunk report separates logical references and physical file lengths' {
+        $root = New-VersionFixture
+        Write-VersionInput (Join-Path $root 'report.txt') 'abc'
+        $first = Invoke-Version @('--version-save', $root, 'report.txt', '--new')
+        $second = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
+        Assert-Version ($first.Status -eq 0 -and $second.Status -eq 0) ($first.Output + $second.Output)
+        $store = Join-Path $root '.folderflow-versions'
+        $referenced = Join-Path $store "chunks/$firstId.bin"
+        $orphan = Join-Path $store "chunks/$secondId.bin"
+        $partial = Join-Path $store 'staging/stage-0123456789abcdef0123456789abcdef.tmp'
+        Write-VersionInput $referenced 'ab'
+        Write-VersionInput $orphan 'orphan'
+        Write-VersionInput $partial 'unfinished'
+        $report = Invoke-Version @('--version-chunks', $root)
+        Assert-ChunkReferences $report @("Chunk: $firstId | Bytes: 3 | References: 2")
+        $expected = @(
+            'Committed chunk references (payloads not checked):'
+            'Logical chunk references: 2'
+            'Referenced chunk IDs: 1'
+            'Referenced chunk files present: 1'
+            'Missing referenced chunk files: 0'
+            'Referenced chunk files with length mismatch: 1'
+            'Orphan chunk files: 1'
+            'Referenced payload bytes (file lengths): 2'
+            'Orphan payload bytes (file lengths): 6'
+            'Total chunk payload bytes (file lengths): 8')
+        $actual = $report.Output -split "`n"
+        foreach ($line in $expected) {
+            Assert-Version ($actual -ccontains $line) "Missing report line: $line. $($report.Output)"
+        }
+        Assert-Version ([IO.File]::ReadAllText($referenced) -ceq 'ab' -and
+                        [IO.File]::ReadAllText($orphan) -ceq 'orphan' -and
+                        [IO.File]::ReadAllText($partial) -ceq 'unfinished') 'The report changed the store'
     }
 
     Test-VersionCase 'an exclusively held chunk blocks new saves without advancing history' {
@@ -170,8 +288,10 @@ try {
         $hold = [IO.File]::Open($chunk, 'Open', 'Read', 'None')
         try {
             $list = Invoke-Version @('--version-list', $root)
+            $report = Invoke-Version @('--version-chunks', $root)
             $failed = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
             Assert-Version ($list.Status -eq 0 -and $failed.Status -eq 2 -and
+                            $report.Status -eq 0 -and $report.Output.Contains('Referenced chunk files present: 1') -and
                             $failed.Output.Contains('Invalid or unreadable chunk object') -and
                             @(Get-ChildItem -LiteralPath $history -File).Count -eq 2 -and
                             @(Get-ChildItem -LiteralPath (Join-Path $store 'chunks') -File).Count -eq 1) ($list.Output + $failed.Output)
@@ -180,9 +300,29 @@ try {
         }
         $retry = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
         Assert-Version ($retry.Status -eq 0 -and $retry.Output.Contains('Version: 0000000000000003') -and
-                        $retry.Output.Contains("Chunk: $secondId ") -and
+                        $retry.Output.Contains("Chunk: $firstId ") -and
                         [IO.File]::ReadAllText($record) -ceq $before -and
                         [IO.File]::ReadAllText($chunk) -ceq 'abc') $retry.Output
+    }
+
+    Test-VersionCase 'a same-length corrupt candidate stops the save and is kept for inspection' {
+        $root = New-VersionFixture
+        Write-VersionInput (Join-Path $root 'report.txt') 'abc'
+        $first = Invoke-Version @('--version-save', $root, 'report.txt', '--new')
+        Assert-Version ($first.Status -eq 0) $first.Output
+        $store = Join-Path $root '.folderflow-versions'
+        $chunk = Join-Path $store "chunks/$firstId.bin"
+        $manifest = Join-Path $store "files/$firstId/$firstId.ffv"
+        $old = [IO.File]::ReadAllText($manifest)
+        Write-VersionInput $chunk 'abd'
+        $failed = Invoke-Version @('--version-save', $root, 'report.txt', '--file-id', $firstId)
+        Assert-Version ($failed.Status -eq 2 -and $failed.Output.Contains("Could not validate candidate chunk $firstId") -and
+                        [IO.File]::ReadAllText($chunk) -ceq 'abd' -and
+                        [IO.File]::ReadAllText($manifest) -ceq $old -and
+                        !(Test-Path -LiteralPath (Join-Path $store "files/$firstId/$secondId.ffv")) -and
+                        @(Get-ChildItem -LiteralPath (Join-Path $store 'chunks') -File).Count -eq 1) $failed.Output
+        Assert-ChunkReferences (Invoke-Version @('--version-chunks', $root)) @(
+            "Chunk: $firstId | Bytes: 3 | References: 1")
     }
 
     Test-VersionCase 'valid manifest checksums cannot hide invalid chunk structure or conflicting references' {

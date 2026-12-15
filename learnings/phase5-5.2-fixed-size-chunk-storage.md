@@ -57,6 +57,10 @@ throughput benchmark or a limit on the whole store.
 
 ## Source map
 
+The line numbers below refer to the Phase 5.2 checkpoint. See the
+[current version store source map](phase5-5.3-chunk-deduplication-and-reference-counting.md#source-map)
+for the updated implementation.
+
 | Function | Responsibility |
 | --- | --- |
 | [`Store::inspectChunks`](../src/version_store.cpp#L591) | Check existing objects and derive the next allocation boundary from them and the catalog. |

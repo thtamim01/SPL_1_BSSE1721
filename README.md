@@ -5,7 +5,7 @@ SPL-1 at IIT, University of Dhaka.
 Student: Md. Tasnimul Hasan Tamim (BSSE1721).
 C++17; primary platform: Windows, VS Code, MSYS2 GCC/G++.
 
-## Current capabilities through Phase 5.2
+## Current capabilities through Phase 5.3
 
 - Scan a selected folder and report relative paths, entry kinds, file extensions,
   byte lengths, modification metadata and logical totals. The scanner excludes
@@ -20,13 +20,13 @@ C++17; primary platform: Windows, VS Code, MSYS2 GCC/G++.
 - Report byte-verified whole-file duplicates without changing files.
   Quarantine or restore a selected file separately with confirmation.
 - Save and reload metadata-only and content-bearing file histories on local
-  Windows NTFS. Content is stored in ordered 1 MiB chunks.
+  Windows NTFS. Content uses ordered 1 MiB chunks with byte-verified reuse.
 
     .\build\folderflow.exe --analyze-storage "C:\Path\To\Folder" 5
 
 See [Storage analysis](learnings/phase4-4.1-storage-analysis.md) for its demo
-and algorithm. Broader metadata rules and search filters, chunk reuse,
-file reconstruction, and folder snapshot
+and algorithm. Broader metadata rules and search filters, file reconstruction,
+and folder snapshot
 creation, comparison and restoration remain open. Duplicate reporting does
 not store chunks or reclaim disk space.
 
@@ -115,15 +115,21 @@ folderflow --version-save <root> <relative-file> --new [--metadata-only]
 folderflow --version-save <root> <relative-file> --file-id <id> [--metadata-only]
 folderflow --version-list <root> [--file-id <id> | --path <relative-file>]
 folderflow --version-show <root> <file-id> <version-number>
+folderflow --version-chunks <root>
 ```
 
-By default, a save writes raw chunks and their ordered references under the
-protected `.folderflow-versions` directory. An empty content-bearing file has
+By default, a save records ordered references under the protected
+`.folderflow-versions` directory. If a committed or newly written chunk matches
+the incoming bytes exactly, the save reuses its ID. An empty content-bearing file has
 zero chunks. Use `--metadata-only` to record the path, filename, byte count
 and last-write time without copying content. All existing metadata-only
 versions remain non-restorable. List and show display the stored references
-without reading the payload. Restore and chunk reuse are future milestones.
-[Disposable demo and implementation guide](learnings/phase5-5.2-fixed-size-chunk-storage.md)
+without reading the payload. `--version-chunks` counts each occurrence in
+published manifests and reports present, missing and orphaned chunk files.
+Its byte totals come from file lengths and exclude filesystem allocation
+overhead. The report does not verify content integrity.
+Restore and cleanup are future milestones.
+[Disposable demo and implementation guide](learnings/phase5-5.3-chunk-deduplication-and-reference-counting.md)
 
 When upgrading a Phase 5.1 script, append `--metadata-only` to retain its
 previous output and avoid storing readable copies of source bytes. The
@@ -132,8 +138,8 @@ been created. Use Phase 5.2 or later to read that store.
 
 ## Verification boundaries
 
-The Phase 5.2 Windows regression had **140 effective passes, 0 failures and
-9 skips**. The [Phase 5.2 guide](learnings/phase5-5.2-fixed-size-chunk-storage.md#windows-verification)
+The Phase 5.3 Windows regression had **145 effective passes, 0 failures and
+9 skips**. The [Phase 5.3 guide](learnings/phase5-5.3-chunk-deduplication-and-reference-counting.md#windows-verification)
 describes the skipped fixtures. [Earlier Linux scanner evidence](docs/evidence/phase1-1.5-linux.txt)
 covers its own checkpoint.
 

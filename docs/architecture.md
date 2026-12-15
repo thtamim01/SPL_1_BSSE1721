@@ -1,6 +1,6 @@
 # FolderFlow Guardian architecture
 
-Current feature checkpoint includes Phase 5.2 fixed-size chunk storage. The application is a C++17
+Current feature checkpoint includes Phase 5.3 verified chunk reuse. The application is a C++17
 console tool for one selected root at a time. Windows is the primary verified
 platform. See the [traceability matrix](REQUIREMENTS_TRACEABILITY.md) for test
 coverage and open requirements.
@@ -29,7 +29,7 @@ flowchart TD
     Undo --> Journal
     Dispatch --> Search["Read and search a saved V1 index"]
     Dispatch --> Quarantine["Quarantine, list and restore by recovery ID"]
-    Dispatch --> Versions["Save, list and show file versions"]
+    Dispatch --> Versions["Save, list and show file versions, report chunk references"]
 ```
 
 The diagram shows data dependencies. Storage, duplicate detection, and index
@@ -83,10 +83,9 @@ quarantine, and loading or searching an existing index do not require a scan.
 | User-chosen V1 index | `FOLDERFLOW_INDEX 1` with quoted relative regular-file paths and extensions, optional byte lengths and filesystem clock ticks. Create and refresh use a temporary, validated index outside the source tree. Create refuses overwrite. Refresh requires confirmation. | A metadata inventory with no root identity, payload bytes, directory manifest or portable timestamp contract. A same-size edit with unchanged modification time can escape comparison. |
 | `.folderflow-undo/moves.log` and `moves-N.log` | Exclusive active `FOLDERFLOW_MOVE_JOURNAL_V1` file. Undo parses recorded moves to a vector, restores from its end, and records each restore before popping it. A completed session is archived without replacing earlier logs. | Only the active session is replayed. A V1 record tracks paths and outcomes. Crash ambiguity may require inspection. Cleanup tries only recorded session-created empty folders. |
 | `.folderflow-quarantine/<id>/record.txt` and `payload` | `FOLDERFLOW_QUARANTINE_V1` stores the original path, stored path, size and status. The payload is the whole moved file. Restoration checks the record, size, parent path and destination. | A path/size sanity check with no content integrity proof. Windows and supported Linux filesystems have no-replace move implementations. Crash-atomic recovery and a retention policy are open. |
-| `.folderflow-versions/files/<file-id>/<version>.ffv` and `chunks/<chunk-id>.bin` | `FOLDERFLOW_VERSION 1` records metadata and, for content-bearing versions, ordered chunk IDs, lengths and fingerprints. The catalog is rebuilt under an exclusive store lock. `version_store.cpp` validates and publishes raw chunks before the manifest. | Local Windows NTFS. Old metadata-only records have no payload. Listing validates manifests without reading payloads. Failed saves can leave unreferenced chunks. |
+| `.folderflow-versions/files/<file-id>/<version>.ffv` and `chunks/<chunk-id>.bin` | `FOLDERFLOW_VERSION 1` records metadata and ordered chunk references. `version_store.cpp` rebuilds reference counts under the store lock, groups live IDs by length and FNV-1a, and reuses candidates only after comparing bytes. New chunks publish before the manifest. | Local Windows NTFS. Reports describe manifest references without validating current payload bytes. Failed saves can leave unreferenced chunks outside the reuse index. |
 
-Chunk reuse and reference tracking, file reconstruction,
-and folder snapshots have no implementation at this checkpoint. The scanner
+File reconstruction, chunk reclamation and folder snapshots remain open. The scanner
 and duplicate detector use transient read buffers. The saved index, undo
 archives, and quarantine payloads have the distinct roles described above.
 
