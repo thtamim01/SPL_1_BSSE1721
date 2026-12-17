@@ -1,10 +1,14 @@
 #include "../src/cli_dispatcher.hpp"
+#include "../src/fnv1a.hpp"
+#include "../src/snapshot_manifest.hpp"
 #include "../src/version_store.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iomanip>
 #include <initializer_list>
 #include <iostream>
 #include <memory>
@@ -1087,6 +1091,91 @@ int main()
 #endif
 #endif
 
+#ifdef _WIN32
+    test("snapshot rejects invalid names before Win32 can alias them to protected entries", []
+    {
+        Fixture fixture;
+        fs::create_directory(fixture.root / ".git");
+        const auto root = fixture.root.u8string();
+        for (const auto* name : {L".git.", L".git "})
+        {
+            struct RawDirectory
+            {
+                std::wstring path;
+                ~RawDirectory() { if (!path.empty()) RemoveDirectoryW(path.c_str()); }
+            };
+            const auto path = LR"(\\?\)" + (fixture.root / name).wstring();
+            if (!CreateDirectoryW(path.c_str(), nullptr))
+                throw SkipTest("Windows could not create the verbatim NTFS name");
+            const RawDirectory owned{path};
+            const auto failed = run({"--snapshot-create", root});
+            const auto listed = run({"--snapshot-list", root});
+            check(failed.status == 2 && failed.errors.find("Invalid snapshot entry path") != std::string::npos &&
+                  listed.status == 0 && listed.output.find("No folder snapshots") != std::string::npos,
+                  "A DOS alias hid an invalid entry and allowed snapshot publication");
+        }
+        const auto retry = run({"--snapshot-create", root});
+        check(retry.status == 0 && retry.output.find("Snapshot ID: 0000000000000001") != std::string::npos,
+              "The ordinary protected directory should still be excluded");
+    });
+#endif
+    test("snapshot parser validates checksummed tree structure and grammar", []
+    {
+        const auto decode = [](std::string_view path) -> std::optional<fs::path> { return fs::u8path(path); };
+        const std::string prefix = "FOLDERFLOW_SNAPSHOT 1\nSNAPSHOT 0000000000000001\nCREATED_FILETIME ";
+        const auto complete = [&](const std::string& content)
+        {
+            const auto body = prefix + content + "END\n";
+            std::ostringstream record;
+            record << body << "MANIFEST_FNV64 " << std::hex << std::setw(16) << std::setfill('0')
+                   << folderflow::appendFnv1a(folderflow::fnv1aOffset, body) << '\n';
+            return record.str();
+        };
+        const auto valid = complete("1\nDIRECTORIES 2\nFILES 0\nDIR \"a\"\nDIR \"a/b\"\n");
+        check(folderflow::parseSnapshot(valid, 1, decode).has_value(), "Valid tree was rejected");
+        for (const auto* content : {
+            "1\nDIRECTORIES 1\nFILES 0\nDIR \"a/b\"\n",
+            "1\nDIRECTORIES 2\nFILES 0\nDIR \"a\"\nDIR \"a\"\n",
+            "1\nDIRECTORIES 2\nFILES 0\nDIR \"b\"\nDIR \"a\"\n",
+            "1\nDIRECTORIES 1\nFILES 0\nDIR \"a\" trailing\n",
+            "01\nDIRECTORIES 0\nFILES 0\n",
+            "18446744073709551616\nDIRECTORIES 0\nFILES 0\n",
+            "1\nDIRECTORIES 0\nFILES 1\nFILE \"a\" 0000000000000000 0000000000000001 0000000000000000\n",
+            "1\nDIRECTORIES 1\nFILES 1\nFILE \"a\" 0000000000000001 0000000000000001 0000000000000000\nDIR \"a/b\"\n"})
+            check(!folderflow::parseSnapshot(complete(content), 1, decode), "Malformed checksummed tree was accepted");
+#ifdef _WIN32
+        check(!folderflow::parseSnapshot(complete("1\nDIRECTORIES 2\nFILES 0\nDIR \"A\"\nDIR \"a\"\n"), 1, decode),
+              "Windows case collision was accepted");
+#endif
+    });
+    test("snapshot writer and parser enforce the same count and byte limits", []
+    {
+        const auto decode = [](std::string_view path) -> std::optional<fs::path> { return fs::u8path(path); };
+        folderflow::SnapshotManifest manifest;
+        manifest.id = 1;
+        manifest.created = 1;
+        for (std::size_t i = 0; i < folderflow::snapshotMaxEntries; ++i)
+            manifest.entries.push_back({std::to_string(100000 + i), false, 1, 1, 0});
+        const auto rowsAtLimit = folderflow::serializeSnapshot(manifest, decode);
+        check(rowsAtLimit && folderflow::parseSnapshot(*rowsAtLimit, 1, decode), "Row limit was rejected at the boundary");
+        manifest.entries.push_back({"999999", false, 1, 1, 0});
+        check(!folderflow::serializeSnapshot(manifest, decode), "Writer accepted too many rows");
+        manifest.entries.pop_back();
+        // These names are ordinary Windows components and remain in sorted order.
+        std::size_t remaining = folderflow::snapshotMaxBytes - rowsAtLimit->size();
+        for (auto& row : manifest.entries)
+        {
+            const auto count = std::min<std::size_t>(249, remaining);
+            row.path.append(count, 'a');
+            remaining -= count;
+        }
+        const auto bytesAtLimit = folderflow::serializeSnapshot(manifest, decode);
+        check(remaining == 0 && bytesAtLimit && bytesAtLimit->size() == folderflow::snapshotMaxBytes &&
+              folderflow::parseSnapshot(*bytesAtLimit, 1, decode), "Byte limit was rejected at the boundary");
+        manifest.entries.back().path += 'b';
+        check(!folderflow::serializeSnapshot(manifest, decode) &&
+              !folderflow::parseSnapshot(*bytesAtLimit + '\n', 1, decode), "A record larger than the byte limit was accepted");
+    });
     std::cout << "CLI RESULT: " << passed << " passed, " << failed << " failed, "
               << skipped << " skipped\n";
     return failed == 0 ? 0 : 1;

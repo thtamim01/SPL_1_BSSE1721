@@ -223,3 +223,30 @@
   and before deletion. Cross-process tests verified lock contention and stale
   consent. Both historical versions still restored after reusing a deleted
   orphan ID. The audit run recorded 173 effective passes, 0 failures and 9 skips.
+
+## 18 December 2026 — Phase 6.1B folder snapshot creation
+
+- Started from `4b5a220b9ac86847592738a8a7099b7bf7f4e8d6`. Added
+  bounded whole-root capture, explicit empty directories, persistent
+  snapshot listing and inspection, and exact content version references.
+- The compatibility guard blocks older executables from accessing an
+  activated store. Capture, listing and cleanup use the existing store
+  lock. Cleanup checks pins and requires fresh confirmation when the
+  snapshot catalog changes between preview and apply.
+- In a disposable CLI run, two snapshots with four logical chunk
+  references shared two physical chunks. Cleanup removed an injected
+  orphan, and file restore recovered the three original bytes after the
+  source was deleted. A separate Phase 5.5 build refused cleanup after
+  snapshot activation with exit 2.
+- MSYS2 GCC 16.1.0 built the application and all eight Windows suites
+  recorded 188 effective passes, 0 failures and 9 skips, including
+  63 version-store and snapshot integration passes. Snapshot comparison
+  and tree restoration remain later milestones. [Learning guide and verification](../learnings/phase6-6.1b-folder-snapshot-creation.md)
+- The pre-commit audit reproduced a Win32 path alias that let an invalid
+  `.git.` directory go unreported. Capture now validates each enumerated
+  spelling before opening it. Added regressions for trailing-dot and
+  trailing-space names, a junction replacing the snapshot directory, and
+  a hard-linked snapshot manifest. The full Windows rerun recorded
+  190 effective passes, 0 failures and 9 skips. A separate Phase 5.5
+  build refused cleanup after activation. Phase 6 read the legacy file
+  manifest byte-for-byte after activation.

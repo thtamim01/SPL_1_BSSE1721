@@ -169,6 +169,17 @@ int main()
                   {"--find-extension", file, ".TXT"}} && session.says("Goodbye"),
               "An index menu option dispatched incorrect arguments");
     });
+    test("snapshot menu routes through the shared commands on Windows", [&]
+    {
+        Session session;
+        Session unsupported;
+        const auto input = "15\n" + folder + "\n16\n" + folder + "\n0\n";
+        check(session.run(input) == 0 &&
+              session.calls == std::vector<Arguments>{{"--snapshot-create", folder}, {"--snapshot-list", folder}} &&
+              session.says("Create a folder snapshot") && session.says("List folder snapshots") &&
+              unsupported.run("15\n16\n0\n", false) == 0 && unsupported.calls.empty() &&
+              !unsupported.says("Create a folder snapshot"), "Snapshot menu routing or availability was incorrect");
+    });
     test("blank new index path and empty extension are rejected", [&]
     {
         Session session;

@@ -5,7 +5,7 @@ SPL-1 at IIT, University of Dhaka.
 Student: Md. Tasnimul Hasan Tamim (BSSE1721).
 C++17; primary platform: Windows, VS Code, MSYS2 GCC/G++.
 
-## Current capabilities through Phase 5.5
+## Current capabilities through Phase 6.1B
 
 - Scan a selected folder and report relative paths, entry kinds, file extensions,
   byte lengths, modification metadata and logical totals. The scanner excludes
@@ -23,12 +23,14 @@ C++17; primary platform: Windows, VS Code, MSYS2 GCC/G++.
   Windows NTFS. Content uses ordered 1 MiB chunks with byte-verified reuse
   and can be restored to an unoccupied path. Preview and reclaim orphan
   chunks after confirmation.
+- Capture and list persistent folder snapshots with empty directories and
+  exact saved file versions. Repeated content can share stored chunks.
 
     .\build\folderflow.exe --analyze-storage "C:\Path\To\Folder" 5
 
 See [Storage analysis](learnings/phase4-4.1-storage-analysis.md) for its demo
-and algorithm. Broader metadata rules and search filters and folder snapshot
-creation, comparison and restoration remain open. Duplicate reporting does
+and algorithm. Broader metadata rules, search filters, snapshot comparison
+and snapshot restoration remain open. Duplicate reporting does
 not store chunks or reclaim disk space.
 
 ## Build and test on Windows
@@ -148,7 +150,39 @@ previous output and avoid storing readable copies of source bytes. The
 Phase 5.1 executable cannot open a store after its `chunks/` directory has
 been created. Use Phase 5.2 or later to read that store.
 
+## Folder snapshots on Windows
+
+```text
+folderflow --snapshot-create <root>
+folderflow --snapshot-list <root>
+folderflow --snapshot-show <root> <snapshot-id>
+```
+
+Menu options **15** and **16** create and list snapshots through the same
+commands. Creation uses the selected local NTFS root, records empty directories
+and stores a fresh content-bearing version for each included file. Recognized
+protected entries are excluded at all depths. An unsupported or unreadable
+entry aborts capture. Phase 5 file versions already committed during a failed
+capture remain available.
+
+Listing and showing validate the snapshot format and its exact file version
+references. Payload reads happen during capture and cleanup. Cleanup checks
+the snapshot references before deleting and requires a fresh confirmation
+if the snapshot catalog changes after preview. Snapshots activate an extension
+in the store. Use the Phase 6 executable on activated stores, since older
+executables reject their layout. Existing Phase 5 file versions stay readable
+with the Phase 6 executable.
+
+Capture checks the tree twice and reads files separately. Changes between
+checks can escape detection. Snapshot manifests allow up to 65,536 entries
+and 16 MiB of encoded data. Interrupted activation and detectable catalog
+errors require inspection before cleanup can proceed. [Folder snapshot design](docs/FOLDER_SNAPSHOT_DESIGN.md) ·
+[Disposable capture demo](learnings/phase6-6.1b-folder-snapshot-creation.md)
+
 ## Verification boundaries
+
+The Phase 6.1B pre-commit Windows regression had **190 effective passes, 0 failures and
+9 skips**. [Suite and fixture details](learnings/phase6-6.1b-folder-snapshot-creation.md#windows-verification)
 
 The Phase 5.5 Windows regression had **173 effective passes, 0 failures and
 9 skips**. The [Phase 5.5 guide](learnings/phase5-5.5-safe-chunk-cleanup.md#windows-verification)

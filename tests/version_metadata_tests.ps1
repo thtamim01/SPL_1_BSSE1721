@@ -83,6 +83,335 @@ function New-CleanupFixture {
 }
 
 try {
+    Test-VersionCase 'captures_empty_and_nested_directories' {
+        $root = New-VersionFixture
+        $before = Invoke-Version @('--snapshot-list', $root)
+        Assert-Version ($before.Status -eq 0 -and $before.Output -match 'No folder snapshots' -and
+                        !(Test-Path (Join-Path $root '.folderflow-versions'))) $before.Output
+        $empty = Invoke-Version @('--snapshot-create', $root)
+        Assert-Version ($empty.Status -eq 0 -and $empty.Output.Contains("Snapshot ID: $firstId") -and
+                        $empty.Output.Contains("Directories: 0`nFiles: 0")) $empty.Output
+        $null = New-Item -ItemType Directory -Path (Join-Path $root 'empty'), (Join-Path $root 'notes')
+        $nested = Join-Path $root 'notes/report.txt'
+        Write-VersionInput $nested 'abc'
+        $create = Invoke-Version @('--snapshot-create', $root)
+        $show = Invoke-Version @('--snapshot-show', $root, $secondId)
+        $list = Invoke-Version @('--snapshot-list', $root)
+        Assert-Version ($create.Status -eq 0 -and $show.Status -eq 0 -and $list.Status -eq 0 -and
+                        $show.Output.Contains("DIR `"empty`"`nDIR `"notes`"`nFILE `"notes/report.txt`" $firstId $firstId ") -and
+                        $list.Output.IndexOf("Snapshot ID: $firstId") -lt $list.Output.IndexOf("Snapshot ID: $secondId")) ($create.Output + $show.Output + $list.Output)
+    }
+
+    Test-VersionCase 'empty_file_is_content_bearing' {
+        $root = New-VersionFixture
+        Write-VersionInput (Join-Path $root 'empty.bin') ''
+        $create = Invoke-Version @('--snapshot-create', $root)
+        $version = Invoke-Version @('--version-show', $root, $firstId, $firstId)
+        $show = Invoke-Version @('--snapshot-show', $root, $firstId)
+        Assert-Version ($create.Status -eq 0 -and $version.Status -eq 0 -and $show.Status -eq 0 -and
+                        $show.Output.Contains("FILE `"empty.bin`" $firstId $firstId ") -and
+                        $version.Output.Contains('Content: CHUNKED') -and
+                        $version.Output.Contains("Chunks: 0`nFile FNV-1a: cbf29ce484222325")) ($create.Output + $version.Output + $show.Output)
+    }
+
+    Test-VersionCase 'reuses_chunks_after_restart_and_binds_exact_versions' {
+        $root = New-VersionFixture
+        $bytes = [byte[]]::new(2MB + 3)
+        $bytes[0] = 255
+        [Array]::Copy($bytes, 0, $bytes, 1MB, 1MB)
+        $bytes[2MB] = 42
+        $source = Join-Path $root 'first.bin'
+        $renamed = Join-Path $root 'renamed.bin'
+        [IO.File]::WriteAllBytes($source, $bytes)
+        $one = Invoke-Version @('--snapshot-create', $root)
+        [IO.File]::Move($source, $renamed)
+        $bytes[2MB] = 43
+        [IO.File]::WriteAllBytes($renamed, $bytes)
+        $two = Invoke-Version @('--snapshot-create', $root)
+        $old = Invoke-Version @('--snapshot-show', $root, $firstId)
+        $new = Invoke-Version @('--snapshot-show', $root, $secondId)
+        $counts = Invoke-Version @('--version-chunks', $root)
+        Assert-Version ($one.Status -eq 0 -and $two.Status -eq 0 -and $old.Status -eq 0 -and $new.Status -eq 0 -and
+                        $old.Output.Contains("FILE `"first.bin`" $firstId $firstId ") -and
+                        $new.Output.Contains("FILE `"renamed.bin`" $secondId $firstId ") -and
+                        $counts.Status -eq 0 -and $counts.Output.Contains('Logical chunk references: 6') -and
+                        $counts.Output.Contains('Referenced chunk files present: 3')) ($one.Output + $two.Output + $old.Output + $new.Output + $counts.Output)
+        Assert-ChunkReferences $counts @("Chunk: $firstId | Bytes: 1048576 | References: 4",
+            "Chunk: $secondId | Bytes: 3 | References: 1", 'Chunk: 0000000000000003 | Bytes: 3 | References: 1')
+        $restore = Invoke-Version @('--version-restore', $root, $firstId, $firstId)
+        $bytes[2MB] = 42
+        Assert-Version ($restore.Status -eq 0 -and
+                        [Convert]::ToBase64String([IO.File]::ReadAllBytes($source)) -ceq
+                        [Convert]::ToBase64String($bytes)) $restore.Output
+    }
+
+    Test-VersionCase 'snapshot_ignores_protected_names_at_every_depth' {
+        $root = New-VersionFixture
+        foreach ($relative in @('.git', 'nested/.FOLDERFLOW-VERSIONS', 'nested/.folderflow-undo')) {
+            $dir = (New-Item -ItemType Directory -Path (Join-Path $root $relative) -Force).FullName
+            Write-VersionInput (Join-Path $dir 'secret.txt') 'excluded'
+        }
+        $create = Invoke-Version @('--snapshot-create', $root)
+        $show = Invoke-Version @('--snapshot-show', $root, $firstId)
+        Assert-Version ($create.Status -eq 0 -and $create.Output.Contains('Excluded protected entries: 4') -and
+                        $show.Status -eq 0 -and $show.Output.Contains("Directories: 1`nFiles: 0`nDIR `"nested`"") -and
+                        !$show.Output.Contains('secret.txt')) ($create.Output + $show.Output)
+    }
+
+    Test-VersionCase 'incomplete_scan_creates_no_snapshot' {
+        $root = New-VersionFixture
+        $source = Join-Path $root 'z-unreadable.txt'
+        Write-VersionInput (Join-Path $root 'a-first.txt') 'readable'
+        Write-VersionInput $source 'locked'
+        $handle = [IO.File]::Open($source, 'Open', 'ReadWrite', 'None')
+        try {
+            $try = Invoke-Version @('--snapshot-create', $root)
+            Assert-Version ($try.Status -eq 2 -and $try.Output.Contains('z-unreadable.txt') -and
+                            !$try.Output.Contains('Created folder snapshot.')) $try.Output
+        } finally {
+            $handle.Dispose()
+        }
+        $list = Invoke-Version @('--snapshot-list', $root)
+        $retry = Invoke-Version @('--snapshot-create', $root)
+        Assert-Version ($list.Status -eq 0 -and $list.Output.Contains('No folder snapshots') -and
+                        $retry.Status -eq 0 -and $retry.Output.Contains("Snapshot ID: $firstId")) ($list.Output + $retry.Output)
+    }
+
+    Test-VersionCase 'corrupted_dedup_candidate_aborts_capture_and_cleanup' {
+        $root = New-CleanupFixture
+        $store = Join-Path $root '.folderflow-versions'
+        $live = Join-Path $store "chunks/$firstId.bin"
+        $orphan = Join-Path $store "chunks/$secondId.bin"
+        Write-VersionInput $live 'wrong'
+        $capture = Invoke-Version @('--snapshot-create', $root)
+        $list = Invoke-Version @('--snapshot-list', $root)
+        $clean = Invoke-Version @('--version-cleanup', $root, '--apply') 'YES'
+        Assert-Version ($capture.Status -eq 2 -and $capture.Output.Contains('Could not validate candidate chunk') -and
+                        $list.Status -eq 0 -and $list.Output.Contains('No folder snapshots') -and
+                        $clean.Status -eq 2 -and [IO.File]::ReadAllText($live) -ceq 'wrong' -and
+                        [IO.File]::ReadAllText($orphan) -ceq 'orphan') ($capture.Output + $list.Output + $clean.Output)
+    }
+
+    Test-VersionCase 'snapshot_rejects_unprotected_junctions_and_hard_links' {
+        $root = New-VersionFixture
+        $target = New-VersionFixture
+        $link = Join-Path $root 'linked-dir'
+        try {
+            $null = New-Item -ItemType Junction -Path $link -Target $target
+        } catch {
+            throw [System.NotSupportedException]::new('Could not create the disposable snapshot junction.')
+        }
+        try {
+            $result = Invoke-Version @('--snapshot-create', $root)
+            Assert-Version ($result.Status -eq 2 -and $result.Output.Contains('linked-dir')) $result.Output
+        } finally {
+            [IO.Directory]::Delete($link, $false)
+        }
+        $file = Join-Path $root 'one.txt'
+        Write-VersionInput $file 'linked'
+        $null = New-Item -ItemType HardLink -Path (Join-Path $root 'two.txt') -Target $file
+        $result = Invoke-Version @('--snapshot-create', $root)
+        $list = Invoke-Version @('--snapshot-list', $root)
+        Assert-Version ($result.Status -eq 2 -and $result.Output.Contains('unsafe snapshot entry') -and
+                        $list.Status -eq 0 -and $list.Output.Contains('No folder snapshots')) ($result.Output + $list.Output)
+    }
+
+    Test-VersionCase 'snapshot_parses_golden_manifest_and_rejects_corruption_and_limits' {
+        $root = New-VersionFixture
+        $null = New-Item -ItemType Directory -Path (Join-Path $root 'empty'), (Join-Path $root 'notes')
+        Write-VersionInput (Join-Path $root 'notes/outline.txt') 'abc'
+        $save = Invoke-Version @('--snapshot-create', $root)
+        Assert-Version ($save.Status -eq 0) $save.Output
+        $manifest = Join-Path $root ".folderflow-versions/snapshots/$firstId/snapshot.ffs"
+        $gold = @('FOLDERFLOW_SNAPSHOT 1',"SNAPSHOT $firstId",'CREATED_FILETIME 134417772000000000',
+                  'DIRECTORIES 2','FILES 1','DIR "empty"','DIR "notes"',
+                  "FILE `"notes/outline.txt`" $firstId $firstId 741db00625721f2c",
+                  'END','MANIFEST_FNV64 40106b409a8ece5a','') -join "`n"
+        [IO.File]::WriteAllText($manifest, $gold, [Text.Encoding]::ASCII)
+        $valid = Invoke-Version @('--snapshot-show', $root, $firstId)
+        Assert-Version ($valid.Status -eq 0 -and $valid.Output.Contains("DIR `"empty`"`nDIR `"notes`"")) $valid.Output
+        foreach ($invalid in @($gold.Replace('DIR "empty"', 'DIR "altered"'),
+                                $gold.Replace('DIRECTORIES 2', 'DIRECTORIES 65536'),
+                                $gold.Replace("SNAPSHOT $firstId", "SNAPSHOT $secondId"),
+                                ($gold + "`n"), $gold.TrimEnd("`n"))) {
+            [IO.File]::WriteAllText($manifest, $invalid, [Text.Encoding]::ASCII)
+            $bad = Invoke-Version @('--snapshot-list', $root)
+            Assert-Version ($bad.Status -eq 2 -and $bad.Output.Contains('snapshot manifest') -and
+                            !$bad.Output.Contains('Snapshot ID:')) $bad.Output
+        }
+        $file = [IO.File]::Open($manifest, 'Open', 'Write')
+        try { $file.SetLength(16MB + 1) } finally { $file.Dispose() }
+        $oversized = Invoke-Version @('--snapshot-list', $root)
+        Assert-Version ($oversized.Status -eq 2 -and $oversized.Output.Contains('snapshot manifest')) $oversized.Output
+    }
+
+    Test-VersionCase 'snapshot_pins_detect_dangling_or_substituted_versions_before_cleanup' {
+        $root = New-CleanupFixture
+        $create = Invoke-Version @('--snapshot-create', $root)
+        Assert-Version ($create.Status -eq 0) $create.Output
+        $store = Join-Path $root '.folderflow-versions'
+        $orphan = Join-Path $store "chunks/$secondId.bin"
+        $pinned = Join-Path $store "files/$secondId/$firstId.ffv"
+        $saved = [IO.File]::ReadAllBytes($pinned)
+        $ancestor = [IO.File]::ReadAllText((Join-Path $store "files/$firstId/$firstId.ffv"))
+        [IO.File]::Delete($pinned)
+        foreach ($substitute in @('missing', 'metadata only', 'different content version')) {
+            if ($substitute -ne 'missing') {
+                # Reuse the ID through a valid Phase 5 save only while the fixture's extension is absent.
+                $park = New-VersionFixture
+                [IO.Directory]::Move((Join-Path $store 'snapshots'), (Join-Path $park 'snapshots'))
+                [IO.File]::Move((Join-Path $store 'snapshot.guard'), (Join-Path $park 'snapshot.guard'))
+                [IO.File]::Delete($pinned)
+                [IO.Directory]::Delete((Join-Path $store "files/$secondId"), $false)
+                $options = @('--version-save', $root, 'cleanup.txt', '--new')
+                if ($substitute -eq 'metadata only') {
+                    $options += '--metadata-only'
+                } else {
+                    [IO.File]::SetLastWriteTimeUtc((Join-Path $root 'cleanup.txt'), $fixtureTime.AddSeconds(1))
+                }
+                $replacement = Invoke-Version $options
+                [IO.Directory]::Move((Join-Path $park 'snapshots'), (Join-Path $store 'snapshots'))
+                [IO.File]::Move((Join-Path $park 'snapshot.guard'), (Join-Path $store 'snapshot.guard'))
+                Assert-Version ($replacement.Status -eq 0 -and $replacement.Output.Contains("File ID: $secondId")) $replacement.Output
+            }
+            $show = Invoke-Version @('--snapshot-show', $root, $firstId)
+            $clean = Invoke-Version @('--version-cleanup', $root, '--apply') 'YES'
+            $save = Invoke-Version @('--version-save', $root, 'cleanup.txt', '--new')
+            foreach ($result in @($show, $clean, $save)) {
+                Assert-Version ($result.Status -eq 2 -and $result.Output.Contains('Invalid snapshot pin')) $result.Output
+            }
+            Assert-Version ([IO.File]::ReadAllText($orphan) -ceq 'orphan') 'A dangling pin allowed orphan deletion'
+        }
+        [IO.File]::WriteAllBytes($pinned, $saved)
+        $clean = Invoke-Version @('--version-cleanup', $root, '--apply') 'YES'
+        [IO.File]::Delete((Join-Path $root 'cleanup.txt'))
+        $restore = Invoke-Version @('--version-restore', $root, $secondId, $firstId)
+        Assert-Version ($clean.Status -eq 0 -and $clean.Output.Contains('Deleted chunks: 1') -and $restore.Status -eq 0 -and
+                        [IO.File]::ReadAllText((Join-Path $root 'cleanup.txt')) -ceq 'saved' -and
+                        [IO.File]::ReadAllText((Join-Path $store "files/$firstId/$firstId.ffv")) -ceq $ancestor) ($clean.Output + $restore.Output)
+    }
+
+    Test-VersionCase 'distinguishes_interrupted_activation_incomplete_slots_and_staging' {
+        foreach ($phase in @('directory only', 'guard only', 'bad guard', 'empty slot', 'stage only')) {
+            $root = New-CleanupFixture
+            $store = Join-Path $root '.folderflow-versions'
+            $slots = Join-Path $store 'snapshots'
+            $guard = Join-Path $store 'snapshot.guard'
+            $orphan = Join-Path $store "chunks/$secondId.bin"
+            if ($phase -ne 'guard only' -and $phase -ne 'stage only') { $null = New-Item -ItemType Directory -Path $slots }
+            if ($phase -ne 'directory only' -and $phase -ne 'stage only') {
+                $marker = if ($phase -eq 'bad guard') { 'malformed guard' } else { "FOLDERFLOW_SNAPSHOT_STORE 1`n" }
+                Write-VersionInput $guard $marker
+            }
+            if ($phase -eq 'empty slot') { $null = New-Item -ItemType Directory -Path (Join-Path $slots $firstId) }
+            if ($phase -eq 'stage only') {
+                Write-VersionInput (Join-Path $store 'staging/stage-0123456789abcdef0123456789abcdef.tmp') 'unfinished snapshot'
+                $list = Invoke-Version @('--snapshot-list', $root)
+                Assert-Version ($list.Status -eq 0 -and $list.Output.Contains('No folder snapshots') -and
+                                !(Test-Path $guard) -and !(Test-Path $slots)) $list.Output
+                continue
+            }
+            foreach ($argsToCheck in @(@('--snapshot-list', $root), @('--snapshot-create', $root),
+                                      @('--version-cleanup', $root, '--apply'))) {
+                $result = Invoke-Version $argsToCheck 'YES'
+                Assert-Version ($result.Status -eq 2 -and [IO.File]::ReadAllText($orphan) -ceq 'orphan') "$phase $($result.Output)"
+            }
+        }
+    }
+
+    Test-VersionCase 'snapshot_creation_listing_and_cleanup_respect_existing_store_lock' {
+        $root = New-CleanupFixture
+        $lock = Join-Path $root '.folderflow-versions/store.lock'
+        $held = [IO.File]::Open($lock, 'Open', 'Read', 'None')
+        try {
+            foreach ($command in @('--snapshot-create', '--snapshot-list', '--version-cleanup')) {
+                $result = Invoke-Version @($command, $root)
+                Assert-Version ($result.Status -eq 2 -and $result.Output.Contains('store is busy')) $result.Output
+            }
+        } finally {
+            $held.Dispose()
+        }
+        $result = Invoke-Version @('--snapshot-create', $root)
+        Assert-Version ($result.Status -eq 0 -and $result.Output.Contains("Snapshot ID: $firstId")) $result.Output
+    }
+
+    Test-VersionCase 'cleanup_rejects_redirected_snapshot_storage_and_linked_manifests' {
+        $root = New-CleanupFixture
+        $store = Join-Path $root '.folderflow-versions'
+        $orphan = Join-Path $store "chunks/$secondId.bin"
+        $slots = Join-Path $store 'snapshots'
+        $create = Invoke-Version @('--snapshot-create', $root)
+        Assert-Version ($create.Status -eq 0) $create.Output
+        $parked = Join-Path (New-VersionFixture) 'snapshots'
+        [IO.Directory]::Move($slots, $parked)
+        try {
+            try {
+                $null = New-Item -ItemType Junction -Path $slots -Target $parked
+            } catch {
+                throw [System.NotSupportedException]::new('Could not create a disposable snapshot-store junction.')
+            }
+            try {
+                $list = Invoke-Version @('--snapshot-list', $root)
+                $clean = Invoke-Version @('--version-cleanup', $root, '--apply') 'YES'
+                Assert-Version ($list.Status -eq 2 -and $clean.Status -eq 2 -and
+                                [IO.File]::ReadAllText($orphan) -ceq 'orphan') ($list.Output + $clean.Output)
+            } finally {
+                [IO.Directory]::Delete($slots, $false)
+            }
+        } finally {
+            [IO.Directory]::Move($parked, $slots)
+        }
+        $manifest = Join-Path $slots "$firstId/snapshot.ffs"
+        $alias = Join-Path (New-VersionFixture) 'snapshot-copy.ffs'
+        $null = New-Item -ItemType HardLink -Path $alias -Target $manifest
+        try {
+            $clean = Invoke-Version @('--version-cleanup', $root, '--apply') 'YES'
+            Assert-Version ($clean.Status -eq 2 -and $clean.Output.Contains('snapshot manifest') -and
+                            [IO.File]::ReadAllText($orphan) -ceq 'orphan') $clean.Output
+        } finally {
+            [IO.File]::Delete($alias)
+        }
+        $show = Invoke-Version @('--snapshot-show', $root, $firstId)
+        Assert-Version ($show.Status -eq 0) $show.Output
+    }
+
+    Test-VersionCase 'rejects_stale_cleanup_after_capture_with_same_orphan_candidates' {
+        $root = New-CleanupFixture
+        $orphan = Join-Path $root ".folderflow-versions/chunks/$secondId.bin"
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = $versionExe
+        $start.Arguments = '--version-cleanup "{0}" --apply' -f $root
+        $start.UseShellExecute = $false
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $waiting = [Diagnostics.Process]::Start($start)
+        try {
+            $stderr = $waiting.StandardError.ReadToEndAsync()
+            foreach ($expected in @('Chunk cleanup preview', "Orphan chunk $secondId (6 payload bytes)",
+                                     'Candidate chunks: 1', 'Candidate payload bytes: 6')) {
+                $line = $waiting.StandardOutput.ReadLineAsync()
+                Assert-Version ($line.Wait(10000) -and $line.Result -ceq $expected) "Waiting cleanup did not show $expected"
+            }
+            $create = Invoke-Version @('--snapshot-create', $root)
+            $preview = Invoke-Version @('--version-cleanup', $root)
+            Assert-Version ($create.Status -eq 0 -and $preview.Status -eq 0 -and
+                            $preview.Output.Contains("Orphan chunk $secondId (6 payload bytes)")) ($create.Output + $preview.Output)
+            $waiting.StandardInput.WriteLine('YES')
+            $waiting.StandardInput.Close()
+            $stdout = $waiting.StandardOutput.ReadToEndAsync()
+            Assert-Version ($waiting.WaitForExit(10000) -and $stdout.Wait(10000) -and $stderr.Wait(10000)) 'Waiting cleanup did not finish'
+            Assert-Version ($waiting.ExitCode -eq 1 -and $stderr.Result.Contains('cleanup plan changed') -and
+                            [IO.File]::ReadAllText($orphan) -ceq 'orphan') ($stdout.Result + $stderr.Result)
+        } finally {
+            if (!$waiting.HasExited) {
+                $waiting.Kill()
+                $null = $waiting.WaitForExit(10000)
+            }
+            $waiting.Dispose()
+        }
+    }
+
     Test-VersionCase 'cleanup on empty and orphan-free stores has no candidates' {
         $root = New-VersionFixture
         $empty = Invoke-Version @('--version-cleanup', $root)

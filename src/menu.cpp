@@ -92,6 +92,8 @@ constexpr Option options[] = {
     {"12", "Refresh a saved index", "--refresh-index"},
     {"13", "Compare saved index with current folder", "--check-index"},
     {"14", "Search saved index by extension", "--find-extension"},
+    {"15", "Create a folder snapshot", "--snapshot-create"},
+    {"16", "List folder snapshots", "--snapshot-list"},
 };
 }
 
@@ -104,8 +106,8 @@ int runMenu(std::istream& input, std::ostream& output, const MenuCommand& execut
         output << '\n';
         const auto available = [fileMovesAvailable](const Option& option)
         {
-            return fileMovesAvailable || (std::string(option.number) != "5" &&
-                std::string(option.number) != "6");
+            const std::string number = option.number;
+            return fileMovesAvailable || (number != "5" && number != "6" && number != "15" && number != "16");
         };
         for (const auto& option : options)
             if (available(option))

@@ -13,6 +13,7 @@
 #include "fnv1a.hpp"
 #include "protected_paths.hpp"
 #include "scanner.hpp"
+#include "snapshot_manifest.hpp"
 
 #include <algorithm>
 #include <array>
@@ -48,6 +49,7 @@ struct VersionOptions
     BeforeRestorePublish beforeRestorePublish = nullptr;
 };
 constexpr std::string_view storeHeader = "FOLDERFLOW_VERSION_STORE 1\n";
+constexpr std::string_view snapshotGuard = "FOLDERFLOW_SNAPSHOT_STORE 1\n";
 constexpr std::string_view manifestHeader = "FOLDERFLOW_VERSION 1";
 constexpr std::size_t chunkSize = 1024 * 1024;
 constexpr std::uint64_t maxChunksPerVersion = 262144;
@@ -314,6 +316,7 @@ struct Version
     std::uint64_t size = 0;
     std::uint64_t modified = 0;
     std::optional<Content> content;
+    std::uint64_t manifestChecksum = 0;
 };
 
 struct ChunkReference
@@ -448,6 +451,7 @@ std::optional<Version> parseManifest(std::string_view bytes, Id file, Id number)
         lines.remaining() != 0 || appendFnv1a(fnv1aOffset, body) != checksum)
         return {};
     record.path = *path;
+    record.manifestChecksum = checksum;
     return record;
 }
 
@@ -637,6 +641,32 @@ public:
     fs::path files() const { return path_ / "files"; }
     fs::path staging() const { return path_ / "staging"; }
     fs::path chunks() const { return path_ / "chunks"; }
+    fs::path snapshots() const { return path_ / "snapshots"; }
+
+    std::optional<bool> snapshotState() const
+    {
+        const auto directory = pathKind(snapshots());
+        const auto guard = path_ / "snapshot.guard";
+        if (directory == PathKind::missing && pathKind(guard) == PathKind::missing)
+            return false;
+        if (directory == PathKind::directory && readInternalFile(guard, snapshotGuard.size()) == snapshotGuard)
+            return true;
+        return {};
+    }
+
+    bool activateSnapshots() const
+    {
+        const auto active = snapshotState();
+        if (!active)
+            return false;
+        if (*active)
+            return true;
+        if (!CreateDirectoryW(snapshots().c_str(), nullptr))
+            return false;
+        const auto pending = writeStagingFile(staging(), snapshotGuard);
+        return !pending.empty() && readInternalFile(pending, snapshotGuard.size()) == snapshotGuard &&
+               publishFile(pending, path_ / "snapshot.guard");
+    }
 
     bool prepareChunks() const
     {
@@ -709,7 +739,6 @@ public:
         return inventory;
     }
 
-private:
     bool registerReferences(const Version& record, Catalog& catalog) const
     {
         if (!record.content)
@@ -729,6 +758,7 @@ private:
         return true;
     }
 
+private:
     bool initialize() const
     {
         if (!CreateDirectoryW(files().c_str(), nullptr) || !CreateDirectoryW(staging().c_str(), nullptr))
@@ -746,12 +776,14 @@ private:
         const auto chunkKind = pathKind(chunks());
         if (chunkKind != PathKind::missing && chunkKind != PathKind::directory)
             return false;
+        if (!snapshotState())
+            return false;
 
         for (const auto& entry : fs::directory_iterator(path_))
         {
             const auto name = entry.path().filename();
             if (name != "files" && name != "staging" && name != "chunks" &&
-                name != "store.ffv" && name != "store.lock")
+                name != "store.ffv" && name != "store.lock" && name != "snapshots" && name != "snapshot.guard")
                 return false;
         }
         for (const auto& entry : fs::directory_iterator(staging()))
@@ -771,6 +803,103 @@ private:
     fs::path path_;
     Handle lock_;
 };
+
+using SnapshotCatalog = std::map<Id, SnapshotManifest>;
+
+std::optional<fs::path> snapshotPath(std::string_view text)
+{
+    auto path = relativePath(text, RelativePathUse::stored);
+    if (!path || path->native().size() > 32767 || hasProtectedComponent(*path))
+        return {};
+    for (const auto& component : *path)
+    {
+        if (component.native().size() > 255)
+            return {};
+        for (const auto character : component.native())
+            if (character >= 0x7f && character <= 0x9f)
+                return {};
+    }
+    return path;
+}
+
+const Version* resolveSnapshotVersion(const SnapshotEntry& entry, const Catalog& catalog)
+{
+    const auto history = catalog.histories.find(entry.file);
+    if (history == catalog.histories.end())
+        return nullptr;
+    const auto version = history->second.find(entry.version);
+    if (version == history->second.end() || !version->second.content ||
+        version->second.manifestChecksum != entry.versionChecksum ||
+        version->second.path.generic_u8string() != entry.path)
+        return nullptr;
+    return &version->second;
+}
+
+bool validateSnapshotPins(const SnapshotManifest& snapshot, const Catalog& catalog, std::ostream& errors)
+{
+    for (const auto& entry : snapshot.entries)
+    {
+        if (!entry.directory && !resolveSnapshotVersion(entry, catalog))
+        {
+            errors << "Invalid snapshot pin in " << hexId(snapshot.id) << " for " << entry.path
+                   << " (" << hexId(entry.file) << '/' << hexId(entry.version) << ").\n";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool loadSnapshots(const Store& store, const Catalog& catalog, SnapshotCatalog& snapshots, std::ostream& errors)
+{
+    const auto active = store.snapshotState();
+    if (!active)
+    {
+        errors << "Snapshot storage is incomplete or unsafe.\n";
+        return false;
+    }
+    if (!*active)
+        return true;
+    for (const auto& slot : fs::directory_iterator(store.snapshots()))
+    {
+        const auto leaf = slot.path().filename();
+        const auto id = parseId(leaf.generic_u8string());
+        if (!id || pathKind(slot.path()) != PathKind::directory)
+        {
+            errors << "Invalid snapshot slot: " << leaf.generic_u8string() << ".\n";
+            return false;
+        }
+        const auto final = slot.path() / "snapshot.ffs";
+        for (const auto& entry : fs::directory_iterator(slot.path()))
+        {
+            if (entry.path().filename() != final.filename())
+            {
+                errors << "Unexpected object in snapshot slot " << hexId(*id) << ".\n";
+                return false;
+            }
+        }
+        const auto bytes = readInternalFile(final, snapshotMaxBytes);
+        auto snapshot = bytes ? parseSnapshot(*bytes, *id, snapshotPath) : std::nullopt;
+        if (!snapshot)
+        {
+            errors << "Invalid, unreadable or incomplete snapshot manifest in slot " << hexId(*id) << ".\n";
+            return false;
+        }
+        if (!validateSnapshotPins(*snapshot, catalog, errors) ||
+            !snapshots.emplace(*id, std::move(*snapshot)).second)
+            return false;
+    }
+    Id previous = 0;
+    for (const auto& entry : snapshots)
+    {
+        if (entry.first - previous != 1)
+        {
+            errors << "The snapshot catalog has a missing slot before " << hexId(entry.first) << ".\n";
+            return false;
+        }
+        previous = entry.first;
+    }
+    return true;
+}
 
 struct CaptureSource
 {
@@ -830,10 +959,13 @@ public:
 
     bool prepare()
     {
+        if (prepared_)
+            return true;
         if (!store_.prepareChunks())
             return false;
         for (const auto& [id, reference] : catalog_.references)
             candidates_[keyFor(reference.chunk)].push_back(id);
+        prepared_ = true;
         return true;
     }
 
@@ -888,6 +1020,7 @@ private:
     const Catalog& catalog_;
     Id greatest_;
     BucketFingerprint bucketFingerprint_;
+    bool prepared_ = false;
     std::map<Key, std::vector<Id>> candidates_;
     std::map<Id, Chunk> newChunks_;
 };
@@ -1017,7 +1150,7 @@ void printVersion(const Version& record, std::ostream& output)
     output << "File FNV-1a: " << hexId(record.content->fingerprint) << '\n';
 }
 
-enum class Action { save, list, show, chunks, restore, cleanup };
+enum class Action { save, list, show, chunks, restore, cleanup, snapshotCreate, snapshotList, snapshotShow };
 
 struct Request
 {
@@ -1040,6 +1173,16 @@ std::optional<Request> parseRequest(int argc, const char* const argv[])
     Request result;
     result.root = *root;
     const std::string_view command = argv[1];
+    if ((command == "--snapshot-create" || command == "--snapshot-list") && argc == 3)
+    {
+        result.action = command == "--snapshot-create" ? Action::snapshotCreate : Action::snapshotList;
+        return result;
+    }
+    if (command == "--snapshot-show" && argc == 4 && (result.number = parseId(argv[3])))
+    {
+        result.action = Action::snapshotShow;
+        return result;
+    }
     if (command == "--version-save")
     {
         if (argc > 5 && std::string_view(argv[argc - 1]) == "--metadata-only")
@@ -1118,6 +1261,38 @@ bool referenceCountsFit(const Content& content, const Catalog& catalog)
     return true;
 }
 
+bool commitCapturedVersion(const Store& store, const Catalog& catalog, Version& record,
+                           bool newHistory, std::ostream& errors)
+{
+    if (record.content && !referenceCountsFit(*record.content, catalog))
+    {
+        errors << "Chunk reference count range exhausted.\n";
+        return false;
+    }
+    const auto directory = store.files() / hexId(record.file);
+    if (newHistory && !CreateDirectoryW(directory.c_str(), nullptr))
+    {
+        errors << "Could not exclusively reserve the new file ID.\n";
+        return false;
+    }
+    const auto bytes = serializeManifest(record);
+    const auto pending = writeStagingFile(store.staging(), bytes);
+    const auto verified = pending.empty() ? std::nullopt : readMetadataFile(pending);
+    const auto parsed = verified == bytes ? parseManifest(*verified, record.file, record.number) : std::nullopt;
+    if (!parsed)
+    {
+        errors << "Could not write and verify a staging manifest.\n";
+        return false;
+    }
+    if (!publishFile(pending, directory / (hexId(record.number) + ".ffv")))
+    {
+        errors << "Could not publish the version without replacement. The staged file was retained.\n";
+        return false;
+    }
+    record.manifestChecksum = parsed->manifestChecksum;
+    return true;
+}
+
 int saveVersion(const CaptureSource& source, const Store& store, const Catalog& catalog,
                 const Request& request, BucketFingerprint bucketFingerprint,
                 std::ostream& output, std::ostream& errors)
@@ -1149,31 +1324,8 @@ int saveVersion(const CaptureSource& source, const Store& store, const Catalog& 
     const int captureStatus = captureVersion(source, pool, record, errors);
     if (captureStatus != 0)
         return captureStatus;
-    if (record.content && !referenceCountsFit(*record.content, catalog))
-    {
-        errors << "Chunk reference count range exhausted.\n";
+    if (!commitCapturedVersion(store, catalog, record, !requestedId, errors))
         return 2;
-    }
-
-    const auto directory = store.files() / hexId(record.file);
-    if (!requestedId && !CreateDirectoryW(directory.c_str(), nullptr))
-    {
-        errors << "Could not exclusively reserve the new file ID.\n";
-        return 2;
-    }
-    const auto bytes = serializeManifest(record);
-    const auto pending = writeStagingFile(store.staging(), bytes);
-    const auto verified = pending.empty() ? std::nullopt : readMetadataFile(pending);
-    if (verified != bytes || !parseManifest(*verified, record.file, record.number))
-    {
-        errors << "Could not write and verify a staging manifest.\n";
-        return 2;
-    }
-    if (!publishFile(pending, directory / (hexId(record.number) + ".ffv")))
-    {
-        errors << "Could not publish the version without replacement. The staged file was retained.\n";
-        return 2;
-    }
     output << (record.content ? "Saved version content.\n" : "Saved version metadata.\n");
     printVersion(record, output);
     return 0;
@@ -1248,6 +1400,316 @@ std::optional<std::string> readVersionChunk(const Store& store, const Chunk& chu
     return bytes;
 }
 
+struct ObservedEntry
+{
+    SnapshotEntry row;
+    DWORD volume;
+    Id index;
+    Id size;
+    Id modified;
+};
+
+ObservedEntry observe(SnapshotEntry row, const BY_HANDLE_FILE_INFORMATION& info)
+{
+    const bool directory = row.directory;
+    return {std::move(row), info.dwVolumeSerialNumber, joinWords(info.nFileIndexHigh, info.nFileIndexLow),
+            directory ? 0 : joinWords(info.nFileSizeHigh, info.nFileSizeLow),
+            directory ? 0 : joinWords(info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime)};
+}
+
+bool sameObservation(const ObservedEntry& left, const ObservedEntry& right)
+{
+    return left.row.path == right.row.path && left.row.directory == right.row.directory &&
+           left.volume == right.volume && left.index == right.index &&
+           left.size == right.size && left.modified == right.modified;
+}
+
+void sortInventory(std::vector<ObservedEntry>& entries)
+{
+    std::vector<ObservedEntry> scratch(entries.size());
+    for (std::size_t width = 1; width < entries.size(); width *= 2)
+    {
+        for (std::size_t start = 0; start < entries.size(); start += 2 * width)
+        {
+            const auto middle = std::min(start + width, entries.size());
+            const auto end = std::min(middle + width, entries.size());
+            auto left = start;
+            auto right = middle;
+            for (auto out = start; out < end; ++out)
+            {
+                if (right == end || (left < middle &&
+                    !snapshotPathLess(entries[right].row.path, entries[left].row.path)))
+                    scratch[out] = std::move(entries[left++]);
+                else
+                    scratch[out] = std::move(entries[right++]);
+            }
+        }
+        entries.swap(scratch);
+    }
+}
+
+struct FolderInventory
+{
+    ObservedEntry root{};
+    std::vector<ObservedEntry> entries;
+    std::size_t excluded = 0;
+};
+
+Handle openInventoryObject(const fs::path& path)
+{
+    return Handle(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              nullptr, OPEN_EXISTING,
+                              FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+}
+
+bool readInventoryInfo(const Handle& handle, BY_HANDLE_FILE_INFORMATION& info)
+{
+    return handle && GetFileType(handle.get()) == FILE_TYPE_DISK &&
+           GetFileInformationByHandle(handle.get(), &info) &&
+           !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) &&
+           ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || info.nNumberOfLinks == 1);
+}
+
+std::optional<FolderInventory> inventoryFolder(const Root& root, std::ostream& errors)
+{
+    FolderInventory inventory;
+    std::vector<fs::path> pending(1);
+    std::size_t rowBytes = 0;
+    while (!pending.empty())
+    {
+        auto relative = std::move(pending.back());
+        pending.pop_back();
+        const auto directory = relative.empty() ? root.path : root.path / relative;
+        const auto expected = relative.empty() ? root.volumePath : root.volumePath / relative;
+        const auto parent = openInventoryObject(directory);
+        BY_HANDLE_FILE_INFORMATION parentInfo{};
+        if (!readInventoryInfo(parent, parentInfo) ||
+            !(parentInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            finalPath(parent, VOLUME_NAME_GUID) != expected)
+        {
+            errors << "Could not verify snapshot directory: " << directory.generic_u8string() << ".\n";
+            return {};
+        }
+        if (relative.empty())
+            inventory.root = observe({"", true}, parentInfo);
+        for (const auto& child : fs::directory_iterator(directory))
+        {
+            const auto name = child.path().filename();
+            if (isProtectedName(name))
+            {
+                ++inventory.excluded;
+                continue;
+            }
+            const auto path = relative / name;
+            const auto encoded = path.generic_u8string();
+            // A DOS-path lookup can trim a trailing dot or space and open a different entry.
+            if (!snapshotPath(encoded))
+            {
+                errors << "Invalid snapshot entry path: " << encoded << ".\n";
+                return {};
+            }
+            const auto handle = openInventoryObject(child.path());
+            BY_HANDLE_FILE_INFORMATION info{};
+            const auto actual = handle ? finalPath(handle, VOLUME_NAME_GUID) : fs::path{};
+            if (!actual.empty() && hasProtectedComponent(actual))
+            {
+                ++inventory.excluded;
+                continue;
+            }
+            if (!readInventoryInfo(handle, info) || actual != root.volumePath / path)
+            {
+                errors << "Unreadable, unsupported or unsafe snapshot entry: " << encoded << ".\n";
+                return {};
+            }
+            SnapshotEntry row{encoded, (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0};
+            const auto rowSize = snapshotEntrySize(row);
+            if (inventory.entries.size() == snapshotMaxEntries || rowSize > snapshotMaxBytes - rowBytes)
+            {
+                errors << "Snapshot entry or encoded size limit exceeded at " << encoded << ".\n";
+                return {};
+            }
+            rowBytes += rowSize;
+            if (row.directory)
+                pending.push_back(path);
+            inventory.entries.push_back(observe(std::move(row), info));
+        }
+    }
+    sortInventory(inventory.entries);
+    return inventory;
+}
+
+bool captureSnapshotFile(const Root& root, const Store& store, Catalog& catalog, ChunkPool& pool,
+                         const ObservedEntry& observation, SnapshotEntry& row, std::ostream& errors)
+{
+    const auto file = nextId(catalog.histories.empty() ? 0 : catalog.histories.rbegin()->first);
+    if (!file)
+    {
+        errors << "Version store file identifier range exhausted.\n";
+        return false;
+    }
+    CaptureSource source;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (openCaptureSource(root, fs::u8path(row.path), source, errors) != 0 ||
+        !fileInformation(source.file, info, true) || source.relative.generic_u8string() != row.path ||
+        !sameObservation(observation, observe(row, info)))
+        return false;
+    Version record{};
+    record.file = *file;
+    record.number = 1;
+    record.content.emplace();
+    if (captureVersion(source, pool, record, errors) != 0 ||
+        record.size != observation.size || record.modified != observation.modified ||
+        !commitCapturedVersion(store, catalog, record, true, errors) ||
+        !store.registerReferences(record, catalog))
+        return false;
+    row.file = record.file;
+    row.version = record.number;
+    row.versionChecksum = record.manifestChecksum;
+    catalog.histories[record.file].emplace(record.number, std::move(record));
+    return true;
+}
+
+bool verifySnapshotPayloads(const Store& store, const SnapshotManifest& snapshot,
+                            const Catalog& catalog, std::ostream& errors)
+{
+    for (const auto& row : snapshot.entries)
+    {
+        if (row.directory)
+            continue;
+        const auto* version = resolveSnapshotVersion(row, catalog);
+        const auto path = store.files() / hexId(row.file) / (hexId(row.version) + ".ffv");
+        const auto bytes = readMetadataFile(path);
+        const auto persisted = bytes ? parseManifest(*bytes, row.file, row.version) : std::nullopt;
+        if (!version || !persisted || !persisted->content || persisted->path != version->path ||
+            persisted->manifestChecksum != row.versionChecksum)
+        {
+            errors << "Could not revalidate the committed version for " << row.path << ".\n";
+            return false;
+        }
+        Id size = 0;
+        auto fingerprint = fnv1aOffset;
+        for (const auto& chunk : persisted->content->chunks)
+        {
+            const auto payload = readVersionChunk(store, chunk);
+            if (!payload || !checkedAdd(size, payload->size()))
+            {
+                errors << "Could not verify snapshot chunk " << hexId(chunk.id) << " for " << row.path << ".\n";
+                return false;
+            }
+            fingerprint = appendFnv1a(fingerprint, *payload);
+        }
+        if (size != persisted->size || fingerprint != persisted->content->fingerprint)
+        {
+            errors << "Snapshot payload does not match the saved file: " << row.path << ".\n";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool publishSnapshot(const Store& store, const SnapshotManifest& snapshot, const Catalog& catalog,
+                     std::ostream& errors)
+{
+    const auto bytes = serializeSnapshot(snapshot, snapshotPath);
+    if (!bytes || !store.activateSnapshots())
+    {
+        errors << "Could not encode or activate snapshot storage.\n";
+        return false;
+    }
+    const auto pending = writeStagingFile(store.staging(), *bytes);
+    const auto readBack = pending.empty() ? std::nullopt : readInternalFile(pending, snapshotMaxBytes);
+    const auto verified = readBack == bytes ? parseSnapshot(*readBack, snapshot.id, snapshotPath) : std::nullopt;
+    if (!verified || !validateSnapshotPins(*verified, catalog, errors))
+    {
+        errors << "Could not write and verify the staged snapshot.\n";
+        return false;
+    }
+    const auto slot = store.snapshots() / hexId(snapshot.id);
+    if (!CreateDirectoryW(slot.c_str(), nullptr) || !publishFile(pending, slot / "snapshot.ffs"))
+    {
+        errors << "Could not publish the snapshot without replacement. Inspect any incomplete slot.\n";
+        return false;
+    }
+    return true;
+}
+
+void printSnapshot(const SnapshotManifest& snapshot, bool showRows, std::ostream& output)
+{
+    std::size_t directories = 0;
+    for (const auto& row : snapshot.entries)
+        directories += row.directory;
+    output << "Snapshot ID: " << hexId(snapshot.id)
+           << "\nCreated (Windows FILETIME): " << snapshot.created
+           << "\nDirectories: " << directories << "\nFiles: " << snapshot.entries.size() - directories << '\n';
+    if (showRows)
+    {
+        for (const auto& row : snapshot.entries)
+        {
+            output << (row.directory ? "DIR \"" : "FILE \"") << row.path << '"';
+            if (!row.directory)
+                output << ' ' << hexId(row.file) << ' ' << hexId(row.version) << ' ' << hexId(row.versionChecksum);
+            output << '\n';
+        }
+    }
+}
+
+int createSnapshot(const Root& root, const Store& store, Catalog& catalog, const SnapshotCatalog& snapshots,
+                   BucketFingerprint bucketFingerprint, std::ostream& output, std::ostream& errors)
+{
+    const auto id = nextId(snapshots.empty() ? 0 : snapshots.rbegin()->first);
+    if (!id)
+    {
+        errors << "Snapshot identifier range exhausted.\n";
+        return 2;
+    }
+    const auto initial = inventoryFolder(root, errors);
+    if (!initial)
+        return 2;
+    SnapshotManifest snapshot;
+    snapshot.id = *id;
+    FILETIME now{};
+    GetSystemTimeAsFileTime(&now);
+    snapshot.created = joinWords(now.dwHighDateTime, now.dwLowDateTime);
+    for (const auto& entry : initial->entries)
+        snapshot.entries.push_back(entry.row);
+    if (!snapshotManifestFits(snapshot) || !validateSnapshotTree(snapshot, snapshotPath))
+    {
+        errors << "Snapshot manifest exceeds its limits or has an invalid path tree.\n";
+        return 2;
+    }
+    const auto chunks = store.inspectChunks(catalog, ChunkInspection::save, errors);
+    if (!chunks)
+        return 2;
+    ChunkPool pool(store, catalog, chunks->greatest, bucketFingerprint);
+    for (std::size_t i = 0; i < snapshot.entries.size(); ++i)
+    {
+        auto& row = snapshot.entries[i];
+        if (!row.directory && !captureSnapshotFile(root, store, catalog, pool, initial->entries[i], row, errors))
+        {
+            errors << "Snapshot capture stopped at " << row.path << ". No snapshot was published.\n";
+            return 2;
+        }
+    }
+    if (!verifySnapshotPayloads(store, snapshot, catalog, errors))
+        return 2;
+    const auto closing = inventoryFolder(root, errors);
+    if (!closing || !sameObservation(initial->root, closing->root) ||
+        !std::equal(initial->entries.begin(), initial->entries.end(),
+                    closing->entries.begin(), closing->entries.end(), sameObservation))
+    {
+        errors << "The snapshot source tree changed or could not be checked again.\n";
+        return 2;
+    }
+    GetSystemTimeAsFileTime(&now);
+    snapshot.created = joinWords(now.dwHighDateTime, now.dwLowDateTime);
+    if (!publishSnapshot(store, snapshot, catalog, errors))
+        return 2;
+    output << "Created folder snapshot.\n";
+    printSnapshot(snapshot, false, output);
+    output << "Excluded protected entries: " << initial->excluded << '\n';
+    return 0;
+}
+
 struct CleanupObject
 {
     std::uint64_t length;
@@ -1266,6 +1728,7 @@ struct CleanupObject
 struct CleanupPlan
 {
     std::map<Id, CleanupObject> orphans;
+    std::map<Id, std::uint64_t> snapshotChecksums;
     std::uint64_t payloadBytes = 0;
 };
 
@@ -1376,6 +1839,11 @@ bool buildCleanupPlan(const Root& root, const Store& store, CleanupInspection& i
     auto& catalog = inspection.catalog;
     if (!store.loadCatalog(catalog, errors) || !cleanupHasCompleteSequences(catalog, errors))
         return false;
+    SnapshotCatalog snapshots;
+    if (!loadSnapshots(store, catalog, snapshots, errors))
+        return false;
+    for (const auto& entry : snapshots)
+        inspection.plan.snapshotChecksums.emplace(entry.first, entry.second.checksum);
     const auto chunks = store.chunks();
     if (pathKind(chunks) == PathKind::missing && catalog.references.empty())
         return true;
@@ -1540,7 +2008,8 @@ int runChunkCleanup(const Root& root, bool apply, std::istream& input,
     CleanupInspection inspection;
     if (state != StoreState::ready || !buildCleanupPlan(*currentRoot, store, inspection, errors))
         return 2;
-    if (inspection.plan.orphans != approved.orphans)
+    if (inspection.plan.orphans != approved.orphans ||
+        inspection.plan.snapshotChecksums != approved.snapshotChecksums)
     {
         errors << "The cleanup plan changed. Run cleanup again and confirm the new plan.\n";
         printCleanupPlan(inspection.plan, output);
@@ -1777,6 +2246,9 @@ int execute(const Request& request, const VersionOptions& options,
     if (request.action == Action::cleanup)
         return runChunkCleanup(*root, request.applyCleanup, input, output, errors);
     const bool saving = request.action == Action::save;
+    const bool snapshotCreate = request.action == Action::snapshotCreate;
+    const bool snapshotList = request.action == Action::snapshotList;
+    const bool snapshotShow = request.action == Action::snapshotShow;
     CaptureSource source;
     if (saving)
     {
@@ -1785,11 +2257,16 @@ int execute(const Request& request, const VersionOptions& options,
             return status;
     }
     Store store;
-    const auto state = store.open(*root, saving && !request.file, errors);
+    const auto state = store.open(*root, (saving && !request.file) || snapshotCreate, errors);
     if (state == StoreState::invalid)
         return 2;
     if (state == StoreState::missing)
     {
+        if (snapshotList)
+        {
+            output << "No folder snapshots.\n";
+            return 0;
+        }
         if (request.action == Action::list || request.action == Action::chunks)
         {
             output << "No version store exists for this root.\n";
@@ -1801,6 +2278,31 @@ int execute(const Request& request, const VersionOptions& options,
     Catalog catalog;
     if (!store.loadCatalog(catalog, errors))
         return 2;
+    SnapshotCatalog snapshots;
+    if ((saving || snapshotCreate || snapshotList || snapshotShow) &&
+        !loadSnapshots(store, catalog, snapshots, errors))
+        return 2;
+    if (snapshotCreate)
+        return createSnapshot(*root, store, catalog, snapshots, options.bucketFingerprint, output, errors);
+    if (snapshotList)
+    {
+        if (snapshots.empty())
+            output << "No folder snapshots.\n";
+        for (const auto& entry : snapshots)
+            printSnapshot(entry.second, false, output);
+        return 0;
+    }
+    if (snapshotShow)
+    {
+        const auto selected = snapshots.find(*request.number);
+        if (selected == snapshots.end())
+        {
+            errors << "The requested snapshot does not exist.\n";
+            return 1;
+        }
+        printSnapshot(selected->second, true, output);
+        return 0;
+    }
     if (saving)
         return saveVersion(source, store, catalog, request, options.bucketFingerprint, output, errors);
     if (request.action == Action::chunks)
@@ -1837,6 +2339,9 @@ int runVersionCommandWithOptions(int argc, const char* const argv[], const Versi
                << "       folderflow --version-chunks <root>\n"
                << "       folderflow --version-restore <root> <file-id> <version-number> [--to <relative-file>]\n"
                << "       folderflow --version-cleanup <root> [--apply]\n"
+               << "       folderflow --snapshot-create <root>\n"
+               << "       folderflow --snapshot-list <root>\n"
+               << "       folderflow --snapshot-show <root> <snapshot-id>\n"
                << "Use positive IDs with exactly 16 lowercase hexadecimal digits.\n";
         return 1;
     }

@@ -30,6 +30,7 @@ Recorded Linux results and new Windows execution must be identified separately.
 - [Phase 5.3 — Chunk deduplication and reference counting](phase5-5.3-chunk-deduplication-and-reference-counting.md)
 - [Phase 5.4 — File reconstruction and restoration](phase5-5.4-file-reconstruction-and-restoration.md)
 - [Phase 5.5 — Safe chunk cleanup](phase5-5.5-safe-chunk-cleanup.md)
+- [Phase 6.1B — Folder snapshot creation](phase6-6.1b-folder-snapshot-creation.md)
 
 Current references are the [development roadmap](../docs/DEVELOPMENT_ROADMAP.md),
 [requirements traceability matrix](../docs/REQUIREMENTS_TRACEABILITY.md) and

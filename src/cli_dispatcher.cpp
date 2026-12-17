@@ -46,7 +46,8 @@ int runCommand(int argc, const char* const argv[], std::istream& consoleInput,
 
     if (command == "--version-save" || command == "--version-list" ||
         command == "--version-show" || command == "--version-chunks" ||
-        command == "--version-restore" || command == "--version-cleanup")
+        command == "--version-restore" || command == "--version-cleanup" ||
+        command == "--snapshot-create" || command == "--snapshot-list" || command == "--snapshot-show")
         return runVersionCommand(argc, argv, consoleInput, consoleOutput, consoleErrors);
 
     if (command == "--quarantine" || command == "--restore-quarantine")
@@ -397,6 +398,9 @@ int runCommand(int argc, const char* const argv[], std::istream& consoleInput,
               << "  folderflow --version-chunks <root>\n"
               << "  folderflow --version-restore <root> <file-id> <version-number> [--to <relative-file>]\n"
               << "  folderflow --version-cleanup <root> [--apply]\n"
+              << "  folderflow --snapshot-create <root>\n"
+              << "  folderflow --snapshot-list <root>\n"
+              << "  folderflow --snapshot-show <root> <snapshot-id>\n"
               << "  folderflow --evaluate-rules <folder> <config-file>\n"
               << "  folderflow --dry-run <folder> <config-file>\n"
               << "  folderflow --organize <folder> <config-file>\n"

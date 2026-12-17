@@ -52,7 +52,7 @@ $cliSources = @("tests/cli_dispatcher_tests.cpp", "src/cli_dispatcher.cpp", "src
                 "src/application.cpp", "src/scanner.cpp", "src/file_index.cpp", "src/index_management.cpp",
                 "src/rule_config.cpp", "src/organization.cpp", "src/storage_analyzer.cpp",
                 "src/duplicate_detector.cpp", "src/quarantine.cpp", "src/protected_paths.cpp",
-                "src/version_store.cpp") | ForEach-Object {
+                "src/version_store.cpp", "src/snapshot_manifest.cpp") | ForEach-Object {
     Join-Path $projectRoot $_
 }
 & $Compiler -std=c++17 -Wall -Wextra -Wpedantic -DFOLDERFLOW_VERSION_TESTING @cliSources -o $cliExecutable

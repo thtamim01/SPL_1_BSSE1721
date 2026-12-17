@@ -25,6 +25,11 @@ historical evidence. Phase 4.7A was a static audit without a new application
 test run. The last recorded baseline Windows suite reported **114 effective
 passes, 0 failures, 9 skips**. [Phase 4.6C verification][e46c]
 
+Later checkpoint evidence preserves the original classifications below.
+Phase 6.1B implements F1 and the creation and cleanup checks in F4. Snapshot
+comparison, tree restoration and their recovery integration remain future
+milestones. [Phase 6.1B evidence](../learnings/phase6-6.1b-folder-snapshot-creation.md)
+
 ## Scanning and storage
 
 | ID | Requirement | Current status | Source and function | Existing test or evidence | Known limitations | Remaining work |

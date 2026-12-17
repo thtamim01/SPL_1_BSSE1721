@@ -108,17 +108,17 @@ shipped in 4.5A.
 
 | ID | Milestone | Current status | Acceptance still needed |
 | --- | --- | --- | --- |
-| 6.1 | Folder snapshot creation | NOT IMPLEMENTED | Capture folder structure and file state via validated version references |
+| 6.1 | Folder snapshot creation | IMPLEMENTED AND VERIFIED | Bounded root capture, persistent listing, exact version pins and snapshot-aware cleanup. [Phase 6.1B evidence](../learnings/phase6-6.1b-folder-snapshot-creation.md) |
 | 6.2 | Snapshot comparison | NOT IMPLEMENTED | Compare stored snapshots for added, removed and changed paths |
 | 6.3 | Snapshot restoration | NOT IMPLEMENTED | Preview conflicts and safely rebuild files and directories |
-| 6.4 | Snapshot failure and integrity handling | NOT IMPLEMENTED | Detect incomplete publication, missing references and corrupt metadata |
+| 6.4 | Snapshot failure and integrity handling | PARTIALLY IMPLEMENTED | Creation and cleanup reject detectable catalog, pin and publication failures. Extend integrity handling across comparison and restoration |
 | 6.5 | Recovery integration testing | NOT IMPLEMENTED | Verify snapshot and version restoration together, including failure cases |
 
 ## Phase 7 - Integration, testing, documentation and delivery
 
 | ID | Milestone | Current status | Evidence or remaining gate |
 | --- | --- | --- | --- |
-| 7.1 | Final regression across modules | PARTIALLY IMPLEMENTED | Seven C++ suites and a Windows version-store integration suite exist. Final integration includes future reconstruction and snapshot workflows |
+| 7.1 | Final regression across modules | PARTIALLY IMPLEMENTED | Seven C++ suites and a Windows version-store integration suite cover current workflows. Final integration still needs snapshot comparison and restoration |
 | 7.2 | Performance and reliability evaluation | NOT IMPLEMENTED | Measure time and memory on controlled workloads and test agreed failure cases |
 | 7.3 | Technical documentation | PARTIALLY IMPLEMENTED | Current docs and guides exist. Finish the proposal cross-check and later module documentation |
 | 7.4 | Academic demonstration and viva | PARTIALLY IMPLEMENTED | Disposable demonstrations and viva notes exist. Rehearse the final integrated workflow |
@@ -154,6 +154,11 @@ stores new content-bearing versions in ordered chunks. Phase 5.3 adds
 byte-verified chunk reuse and a read-only reference count report. Phase 5.4
 restores an explicitly selected content version. Phase 5.5 reclaims
 unreferenced chunks after preview and confirmation.
+
+The [Phase 6.1A folder snapshot design](FOLDER_SNAPSHOT_DESIGN.md) defines
+the tree format, version references, publication checks and cleanup
+coordination implemented in Phase 6.1B. Phase 6.2 compares two committed
+snapshots for added, removed and changed paths.
 Confirm unresolved scope and policy against the approved proposal when available.
 Chunk storage, reuse, reconstruction and reclamation are separate milestones.
 
