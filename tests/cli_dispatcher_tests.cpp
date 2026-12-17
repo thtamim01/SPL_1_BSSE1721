@@ -860,6 +860,8 @@ int main()
               run({"--version-list", alias.u8string()}).status == 1 &&
               run({"--version-chunks", alias.u8string()}).status == 1 &&
               run({"--version-save", root, marker, "--new"}).status == 1 &&
+              run({"--version-restore", root, "0000000000000001", "0000000000000001",
+                   "--to", (alias.filename() / "recovered.txt").u8string()}).status == 1 &&
               run({"--quarantine", root, marker}, "YES\n").status == 1 &&
               readFile(store / "store.ffv") == "FOLDERFLOW_VERSION_STORE 1\n",
               "An 8.3 alias exposed version storage");
@@ -929,6 +931,34 @@ int main()
               "Retry did not publish the expected bytes");
     });
 #ifdef FOLDERFLOW_VERSION_TESTING
+    test("restore publication preserves a destination created after reconstruction", []
+    {
+        Fixture fixture;
+        const auto root = fixture.root.u8string();
+        const auto record = fixture.root / ".folderflow-versions" / "files" /
+                            "0000000000000001" / "0000000000000001.ffv";
+        const auto orphan = fixture.root / "._folderflow_restore_11111111111111111111111111111111.tmp";
+        writeFile(fixture.root / "source.txt", "original bytes");
+        writeFile(orphan, "unrelated temporary");
+        expectOutput(run({"--version-save", root, "source.txt", "--new"}), "Saved version content.");
+        const auto manifest = readFile(record);
+        const char* const args[]{"folderflow", "--version-restore", root.c_str(), "0000000000000001",
+                                 "0000000000000001", "--to", "restored.txt"};
+        std::ostringstream output;
+        std::ostringstream errors;
+        const int status = folderflow::runVersionCommandWithRestoreHook(7, args,
+            [](const fs::path& destination) { writeFile(destination, "concurrent occupant"); },
+            output, errors);
+        check(status == 1 && output.str().empty() &&
+              errors.str().find("already exists") != std::string::npos &&
+              readFile(fixture.root / "restored.txt") == "concurrent occupant" &&
+              readFile(orphan) == "unrelated temporary" && readFile(record) == manifest,
+              "A destination conflict changed an existing file or committed version");
+        for (const auto& entry : fs::directory_iterator(fixture.root))
+            check(entry.path() == orphan || entry.path().filename().u8string().find("._folderflow_restore_") != 0,
+                  "The failed restore left its own temporary or removed an unrelated one");
+    });
+
     test("colliding lookup keys preserve distinct bytes and real fingerprints", []
     {
         Fixture fixture;

@@ -5,7 +5,7 @@ SPL-1 at IIT, University of Dhaka.
 Student: Md. Tasnimul Hasan Tamim (BSSE1721).
 C++17; primary platform: Windows, VS Code, MSYS2 GCC/G++.
 
-## Current capabilities through Phase 5.3
+## Current capabilities through Phase 5.4
 
 - Scan a selected folder and report relative paths, entry kinds, file extensions,
   byte lengths, modification metadata and logical totals. The scanner excludes
@@ -20,12 +20,13 @@ C++17; primary platform: Windows, VS Code, MSYS2 GCC/G++.
 - Report byte-verified whole-file duplicates without changing files.
   Quarantine or restore a selected file separately with confirmation.
 - Save and reload metadata-only and content-bearing file histories on local
-  Windows NTFS. Content uses ordered 1 MiB chunks with byte-verified reuse.
+  Windows NTFS. Content uses ordered 1 MiB chunks with byte-verified reuse
+  and can be restored to an unoccupied path.
 
     .\build\folderflow.exe --analyze-storage "C:\Path\To\Folder" 5
 
 See [Storage analysis](learnings/phase4-4.1-storage-analysis.md) for its demo
-and algorithm. Broader metadata rules and search filters, file reconstruction,
+and algorithm. Broader metadata rules and search filters, version cleanup,
 and folder snapshot
 creation, comparison and restoration remain open. Duplicate reporting does
 not store chunks or reclaim disk space.
@@ -116,6 +117,7 @@ folderflow --version-save <root> <relative-file> --file-id <id> [--metadata-only
 folderflow --version-list <root> [--file-id <id> | --path <relative-file>]
 folderflow --version-show <root> <file-id> <version-number>
 folderflow --version-chunks <root>
+folderflow --version-restore <root> <file-id> <version-number> [--to <relative-file>]
 ```
 
 By default, a save records ordered references under the protected
@@ -128,8 +130,13 @@ without reading the payload. `--version-chunks` counts each occurrence in
 published manifests and reports present, missing and orphaned chunk files.
 Its byte totals come from file lengths and exclude filesystem allocation
 overhead. The report does not verify content integrity.
-Restore and cleanup are future milestones.
-[Disposable demo and implementation guide](learnings/phase5-5.3-chunk-deduplication-and-reference-counting.md)
+
+Restore uses the recorded path by default. Use `--to` to choose a different
+path under the same root. The parent must exist and the destination must
+be free. The original source file can be absent. Restore checks chunk
+lengths and fingerprints and re-reads the temporary file before publishing
+it without replacement. Only file bytes are restored. Chunk cleanup is a
+future milestone. [Disposable restore demo](learnings/phase5-5.4-file-reconstruction-and-restoration.md)
 
 When upgrading a Phase 5.1 script, append `--metadata-only` to retain its
 previous output and avoid storing readable copies of source bytes. The
@@ -138,8 +145,8 @@ been created. Use Phase 5.2 or later to read that store.
 
 ## Verification boundaries
 
-The Phase 5.3 Windows regression had **145 effective passes, 0 failures and
-9 skips**. The [Phase 5.3 guide](learnings/phase5-5.3-chunk-deduplication-and-reference-counting.md#windows-verification)
+The Phase 5.4 Windows regression had **156 effective passes, 0 failures and
+9 skips**. The [Phase 5.4 guide](learnings/phase5-5.4-file-reconstruction-and-restoration.md#windows-verification)
 describes the skipped fixtures. [Earlier Linux scanner evidence](docs/evidence/phase1-1.5-linux.txt)
 covers its own checkpoint.
 

@@ -193,3 +193,16 @@
   forced-collision fixture passed, and its test entry point was absent
   from the production binary. The Windows rerun recorded 145 effective
   passes, 0 failures and 9 skips.
+
+## 15 December 2026 — Phase 5.4 file reconstruction and restoration
+
+- Started from `b9e98db981f7ebc3c663d05299c144594222058a` on
+  `phase5/5.4-file-reconstruction-and-restoration`. Restore replays the
+  selected manifest's ordered chunks, checks the assembled bytes and
+  re-reads the flushed temporary before publishing by handle.
+- The real CLI saved two binary versions, deleted the original, and
+  restored version 1 with an exact match. A dispatcher regression created
+  an occupant after verification and confirmed the rename preserved it.
+- MSYS2 GCC 16.1.0 built the program. All eight suites reported
+  156 effective passes, 0 failures and 9 skips, including 37 version-store
+  integration passes. [Phase 5.4 learning guide](../learnings/phase5-5.4-file-reconstruction-and-restoration.md)

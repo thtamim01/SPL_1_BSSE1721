@@ -107,3 +107,13 @@ actual stored and checked fingerprints intact. Report cases distinguish
 logical references, missing and wrong-length objects, orphan file bytes,
 and incomplete staging files.
 [Recorded Windows evidence](../learnings/phase5-5.3-chunk-deduplication-and-reference-counting.md#windows-verification)
+
+## Phase 5.4 restore
+
+The version suite checks raw output bytes for single and multi-chunk
+versions, repeated references, partial final chunks and empty content. It
+deletes the source before restoring historical versions, checks that the
+store is unchanged, and covers bad payloads, manifests and unsafe
+destinations. The dispatcher test uses a test-build hook to create an
+occupying destination after verification and before native publication.
+[Recorded Windows evidence](../learnings/phase5-5.4-file-reconstruction-and-restoration.md#windows-verification)

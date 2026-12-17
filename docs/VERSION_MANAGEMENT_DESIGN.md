@@ -9,8 +9,9 @@ and makes design choices explicit for review. [Requirements traceability](REQUIR
 
 This document retains the reviewed design and describes later planned behavior.
 See the [Phase 5.1 metadata guide](../learnings/phase5-5.1-persistent-version-metadata.md),
-the [Phase 5.2 chunk storage guide](../learnings/phase5-5.2-fixed-size-chunk-storage.md)
-and the [Phase 5.3 reuse guide](../learnings/phase5-5.3-chunk-deduplication-and-reference-counting.md).
+the [Phase 5.2 chunk storage guide](../learnings/phase5-5.2-fixed-size-chunk-storage.md),
+the [Phase 5.3 reuse guide](../learnings/phase5-5.3-chunk-deduplication-and-reference-counting.md),
+and the [Phase 5.4 restore guide](../learnings/phase5-5.4-file-reconstruction-and-restoration.md).
 
 | Milestone | Deliverable and exit condition |
 | --- | --- |
@@ -56,7 +57,7 @@ their V1 format. `show` loads one persistent record. Both `list` and
 `show` display a content status. Label `METADATA_ONLY` as **metadata only,
 no stored bytes**. It is a history record and is never offered as a restorable
 backup. Label `CHUNKED` as captured content whose payload still needs
-validation. Restore is a Phase 5.4 operation.
+validation. Phase 5.4 implements restore for this content-bearing status.
 
 ```text
 folderflow --version-save <root> <relative-file> --new [--metadata-only]
@@ -345,21 +346,26 @@ restore(root, fileId, version, destination):
         read bytes, check actual length and fingerprint, append to temporary output
         update the assembled byte count and whole-file fingerprint
     require assembled count and fingerprint to match the manifest
-    check write, flush and close; recheck the output parent
-    publish the temporary file with no replacement and no copy fallback
+    flush and reread the temporary to verify its length and fingerprint
+    recheck the output parent
+    publish the temporary by its open handle without replacement or copy fallback
+    close the handle after publication
     on failure: keep any existing destination and remove only this operation's temporary file
 ```
 
 A sibling temporary gives the new file the destination directory's usual
 creation permissions. Reserve the Windows case-insensitive filename pattern
 `._folderflow_restore_<32 lowercase hex digits>.tmp` for exclusively
-created restore temporaries. The future shared exclusion must cover these
-names as well as the store directory, so an interrupted restore's scratch
-output is ignored by ordinary tooling. Do not sweep for temporary files
-outside the store. Report an orphaned sibling temporary for explicit
-inspection. The first restore returns content bytes. Replaying original
+created restore temporaries. Shared path protection excludes these names
+and aliases alongside the store directory. Phase 5.4 keeps the temporary
+handle open through verification and rename, and marks only that handle
+for deletion on failure. If this fails it reports the temporary name for
+manual inspection. Process interruption can leave a reserved temporary.
+No automatic sweep runs. This restore returns content bytes. Replaying original
 timestamps, ACLs, other attributes and alternate streams remains out of
 scope unless agreed separately.
+[Handle-based no-replace rename](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info) ·
+[Handle-based failure cleanup](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_disposition_info)
 
 ## Reference integrity, cleanup and interruption
 

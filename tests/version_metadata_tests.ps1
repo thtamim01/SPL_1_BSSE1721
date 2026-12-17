@@ -63,7 +63,194 @@ function Assert-ChunkReferences($Report, [string[]]$ExpectedRows) {
     Assert-Version ($Report.Status -eq 0 -and ($actual -join "`n") -ceq ($ExpectedRows -join "`n")) $Report.Output
 }
 
+function Assert-NoRestoreTemporary([string]$Directory) {
+    Assert-Version (@(Get-ChildItem -LiteralPath $Directory -Force |
+        Where-Object { $_.Name -match '^\._folderflow_restore_[0-9a-f]{32}\.tmp$' }).Count -eq 0) 'An owned restore temporary was left behind'
+}
+
+function Get-VersionObjectHashes([string]$Store) {
+    @(Get-ChildItem -LiteralPath $Store -File -Recurse | Sort-Object FullName |
+        ForEach-Object { "$($_.FullName) $((Get-FileHash -LiteralPath $_.FullName).Hash)" }) -join "`n"
+}
+
 try {
+    Test-VersionCase 'single chunk restores to an alternate destination without overwriting the original' {
+        $root = New-VersionFixture
+        $source = Join-Path $root 'report.txt'
+        Write-VersionInput $source 'abc'
+        $saved = Invoke-Version @('--version-save', $root, 'report.txt', '--new')
+        Assert-Version ($saved.Status -eq 0 -and
+                        $saved.Output.Contains('Content: CHUNKED (stored bytes, payload not checked by list/show)')) $saved.Output
+        Write-VersionInput $source 'existing'
+        $conflict = Invoke-Version @('--version-restore', $root, $firstId, $firstId)
+        Assert-Version ($conflict.Status -eq 1 -and $conflict.Output.Contains('already exists')) $conflict.Output
+        $restored = Invoke-Version @('--version-restore', $root, $firstId, $firstId, '--to', 'restored.txt')
+        Assert-Version ($restored.Status -eq 0 -and $restored.Output.Contains('restored.txt (3 bytes)') -and
+                        [IO.File]::ReadAllText($source) -ceq 'existing' -and
+                        [IO.File]::ReadAllText((Join-Path $root 'restored.txt')) -ceq 'abc') $restored.Output
+        Assert-NoRestoreTemporary $root
+    }
+
+    Test-VersionCase 'two historical versions restore ordered binary chunks without the original source' {
+        $root = New-VersionFixture
+        $source = Join-Path $root 'report.dat'
+        $out = (New-Item -ItemType Directory -Path (Join-Path $root 'out')).FullName
+        $original = [byte[]]::new(2MB + 3)
+        $original[0] = 1
+        $original[1MB - 1] = 255
+        [Array]::Copy($original, 0, $original, 1MB, 1MB)
+        $original[2MB + 1] = 23
+        [IO.File]::WriteAllBytes($source, $original)
+        $first = Invoke-Version @('--version-save', $root, 'report.dat', '--new')
+        $rows = @($first.Output -split "`n" | Where-Object { $_ -clike 'Chunk: *' })
+        Assert-Version ($first.Status -eq 0 -and $rows.Count -eq 3 -and $rows[0] -ceq $rows[1]) $first.Output
+        $edited = [byte[]]$original.Clone()
+        $edited[0] = 45
+        $edited[2MB + 1] = 57
+        [IO.File]::WriteAllBytes($source, $edited)
+        $second = Invoke-Version @('--version-save', $root, 'report.dat', '--file-id', $firstId)
+        Assert-Version ($second.Status -eq 0) $second.Output
+
+        $store = Join-Path $root '.folderflow-versions'
+        $before = Get-VersionObjectHashes $store
+        $refs = Invoke-Version @('--version-chunks', $root)
+        [IO.File]::Delete($source)
+        $older = Invoke-Version @('--version-restore', $root, $firstId, $firstId)
+        $newer = Invoke-Version @('--version-restore', $root, $firstId, $secondId, '--to', 'out\edited.dat')
+        Assert-Version ($older.Status -eq 0 -and $newer.Status -eq 0) ($older.Output + $newer.Output)
+        Assert-Version ([Convert]::ToBase64String([IO.File]::ReadAllBytes($source)) -ceq [Convert]::ToBase64String($original) -and
+                        [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $out 'edited.dat'))) -ceq [Convert]::ToBase64String($edited)) 'Restore changed bytes or their order'
+        $afterRefs = Invoke-Version @('--version-chunks', $root)
+        Assert-Version ($refs.Status -eq 0 -and $afterRefs.Status -eq 0 -and $refs.Output -ceq $afterRefs.Output -and
+                        (Get-VersionObjectHashes $store) -ceq $before) 'Restore changed stored chunks, records or reference counts'
+        Assert-NoRestoreTemporary $root
+        Assert-NoRestoreTemporary $out
+    }
+
+    Test-VersionCase 'empty content restores and metadata-only versions cannot create output' {
+        $root = New-VersionFixture
+        Write-VersionInput (Join-Path $root 'empty.txt') ''
+        Write-VersionInput (Join-Path $root 'notes.txt') 'notes'
+        foreach ($argsToSave in @(
+            ,@('--version-save', $root, 'empty.txt', '--new')
+            ,@('--version-save', $root, 'empty.txt', '--new', '--metadata-only')
+            ,@('--version-save', $root, 'notes.txt', '--new', '--metadata-only')
+        )) {
+            $saved = Invoke-Version $argsToSave
+            Assert-Version ($saved.Status -eq 0) $saved.Output
+        }
+        [IO.File]::Delete((Join-Path $root 'empty.txt'))
+        $empty = Invoke-Version @('--version-restore', $root, $firstId, $firstId)
+        Assert-Version ($empty.Status -eq 0 -and (Get-Item -LiteralPath (Join-Path $root 'empty.txt')).Length -eq 0) $empty.Output
+        foreach ($id in @($secondId, '0000000000000003')) {
+            $metadata = Invoke-Version @('--version-restore', $root, $id, $firstId, '--to', 'blocked.dat')
+            Assert-Version ($metadata.Status -eq 1 -and $metadata.Output.Contains('metadata-only') -and
+                            !(Test-Path -LiteralPath (Join-Path $root 'blocked.dat'))) $metadata.Output
+        }
+        Assert-NoRestoreTemporary $root
+    }
+
+    foreach ($damage in @('missing', 'unreadable', 'short', 'wrong bytes')) {
+        Test-VersionCase "restore stops on a $damage final chunk after writing an earlier chunk" {
+            $root = New-VersionFixture
+            Write-VersionInput (Join-Path $root 'report.txt') (([string]::new([char]'A', 1MB)) + 'abc')
+            $saved = Invoke-Version @('--version-save', $root, 'report.txt', '--new')
+            Assert-Version ($saved.Status -eq 0) $saved.Output
+            $store = Join-Path $root '.folderflow-versions'
+            $manifest = Join-Path $store "files/$firstId/$firstId.ffv"
+            $before = [IO.File]::ReadAllText($manifest)
+            $chunk = Join-Path $store "chunks/$secondId.bin"
+            $hold = $null
+            switch ($damage) {
+                'missing' { [IO.File]::Delete($chunk) }
+                'unreadable' { $hold = [IO.File]::Open($chunk, 'Open', 'Read', 'None') }
+                'short' { Write-VersionInput $chunk 'ab' }
+                'wrong bytes' { Write-VersionInput $chunk 'abd' }
+            }
+            try {
+                $failed = Invoke-Version @('--version-restore', $root, $firstId, $firstId, '--to', 'partial.dat')
+                Assert-Version ($failed.Status -eq 2 -and $failed.Output.Contains("validate restore chunk $secondId") -and
+                                !(Test-Path -LiteralPath (Join-Path $root 'partial.dat'))) $failed.Output
+                Assert-NoRestoreTemporary $root
+            } finally {
+                if ($null -ne $hold) { $hold.Dispose() }
+            }
+            Assert-Version ([IO.File]::ReadAllText($manifest) -ceq $before) 'Failed restore changed the manifest'
+        }
+    }
+
+    Test-VersionCase 'malformed manifests and inconsistent whole-file fingerprints block restore' {
+        $root = New-VersionFixture
+        Write-VersionInput (Join-Path $root 'report.txt') 'abc'
+        $save = Invoke-Version @('--version-save', $root, 'report.txt', '--new')
+        Assert-Version ($save.Status -eq 0) $save.Output
+        $manifest = Join-Path $root ".folderflow-versions/files/$firstId/$firstId.ffv"
+        $golden = [IO.File]::ReadAllText($manifest)
+        [IO.File]::WriteAllText($manifest, 'malformed', [Text.Encoding]::ASCII)
+        $malformed = Invoke-Version @('--version-restore', $root, $firstId, $firstId, '--to', 'blocked.dat')
+        Assert-Version ($malformed.Status -eq 2 -and $malformed.Output.Contains('version manifest') -and
+                        !(Test-Path -LiteralPath (Join-Path $root 'blocked.dat'))) $malformed.Output
+
+        $invalid = $golden.Substring(0, $golden.IndexOf('MANIFEST_FNV64 ')).Replace(
+            'FILE_FNV64 e71fa2190541574b', 'FILE_FNV64 0000000000000000') + "MANIFEST_FNV64 3d9750c8112a9c2c`n"
+        [IO.File]::WriteAllText($manifest, $invalid, [Text.Encoding]::ASCII)
+        $inconsistent = Invoke-Version @('--version-restore', $root, $firstId, $firstId, '--to', 'blocked.dat')
+        Assert-Version ($inconsistent.Status -eq 2 -and $inconsistent.Output.Contains('Reconstructed bytes do not match') -and
+                        !(Test-Path -LiteralPath (Join-Path $root 'blocked.dat')) -and
+                        [IO.File]::ReadAllText($manifest) -ceq $invalid) $inconsistent.Output
+        Assert-NoRestoreTemporary $root
+    }
+
+    Test-VersionCase 'legacy paths that match the new reserved pattern remain readable' {
+        $root = New-VersionFixture
+        Write-VersionInput (Join-Path $root 'report.txt') 'abc'
+        $save = Invoke-Version @('--version-save', $root, 'report.txt', '--new')
+        Assert-Version ($save.Status -eq 0) $save.Output
+        $legacy = '._folderflow_restore_0123456789abcdef0123456789abcdef.tmp'
+        $manifest = Join-Path $root ".folderflow-versions/files/$firstId/$firstId.ffv"
+        $golden = [IO.File]::ReadAllText($manifest)
+        $record = $golden.Substring(0, $golden.IndexOf('MANIFEST_FNV64 ')).Replace(
+            '"report.txt"', ('"' + $legacy + '"')) + "MANIFEST_FNV64 7e8e4d0ffd1859ca`n"
+        [IO.File]::WriteAllText($manifest, $record, [Text.Encoding]::ASCII)
+        $list = Invoke-Version @('--version-list', $root, '--path', $legacy)
+        $default = Invoke-Version @('--version-restore', $root, $firstId, $firstId)
+        $alternative = Invoke-Version @('--version-restore', $root, $firstId, $firstId, '--to', 'recovered.txt')
+        Assert-Version ($list.Status -eq 0 -and $list.Output.Contains("Path: $legacy") -and
+                        $default.Status -eq 1 -and !(Test-Path -LiteralPath (Join-Path $root $legacy)) -and
+                        $alternative.Status -eq 0 -and [IO.File]::ReadAllText((Join-Path $root 'recovered.txt')) -ceq 'abc' -and
+                        [IO.File]::ReadAllText($manifest) -ceq $record) ($list.Output + $default.Output + $alternative.Output)
+    }
+
+    Test-VersionCase 'restore rejects unsafe and protected destinations or junctions without changing an orphan' {
+        $root = New-VersionFixture
+        Write-VersionInput (Join-Path $root 'report.txt') 'abc'
+        $save = Invoke-Version @('--version-save', $root, 'report.txt', '--new')
+        Assert-Version ($save.Status -eq 0) $save.Output
+        $reserved = '._FOLDERFLOW_RESTORE_0123456789ABCDEF0123456789ABCDEF.TMP'
+        $orphan = Join-Path $root $reserved
+        Write-VersionInput $orphan 'untouched'
+        foreach ($invalid in @('../outside.txt', 'report.txt:stream', 'nul.txt', 'trailing. ', 'missing/output.txt',
+                                '.FOLDERFLOW-VERSIONS/chunks/output.txt', ".git/output.txt",
+                                '._folderflow_restore_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.tmp', $reserved)) {
+            $failed = Invoke-Version @('--version-restore', $root, $firstId, $firstId, '--to', $invalid)
+            Assert-Version ($failed.Status -eq 1) "Accepted unsafe destination: $invalid. $($failed.Output)"
+        }
+        $scan = Invoke-Version @('--scan', $root)
+        $quarantine = Invoke-Version @('--quarantine', $root, $reserved) 'YES'
+        Assert-Version ($scan.Status -eq 0 -and $scan.Output.Contains('Total Files: 1') -and
+                        $quarantine.Status -eq 1 -and [IO.File]::ReadAllText($orphan) -ceq 'untouched') ($scan.Output + $quarantine.Output)
+        $outside = New-VersionFixture
+        $junction = Join-Path $root 'junction'
+        try { $null = New-Item -ItemType Junction -Path $junction -Target $outside }
+        catch { throw [System.NotSupportedException]::new('Could not create the disposable Windows junction.') }
+        try {
+            $blocked = Invoke-Version @('--version-restore', $root, $firstId, $firstId, '--to', 'junction/output.txt')
+            Assert-Version ($blocked.Status -eq 1 -and @(Get-ChildItem -LiteralPath $outside -Force).Count -eq 0) $blocked.Output
+        } finally {
+            [IO.Directory]::Delete($junction, $false)
+        }
+    }
+
     foreach ($length in @(0, 3, 1MB, (1MB + 3), 3MB)) {
         Test-VersionCase "chunked capture preserves $length binary bytes in order after restart" {
             $root = New-VersionFixture

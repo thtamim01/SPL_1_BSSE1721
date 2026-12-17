@@ -67,6 +67,10 @@ payload buffers regardless of the source file size.
 
 ## Source map
 
+These lines refer to the Phase 5.3 checkpoint. The
+[restore source map](phase5-5.4-file-reconstruction-and-restoration.md#source-map)
+links to the Phase 5.4 implementation.
+
 | Function | Responsibility |
 | --- | --- |
 | [`Store::loadCatalog`](../src/version_store.cpp#L582) and [`Store::registerReferences`](../src/version_store.cpp#L689) | Reload and validate manifests and count every occurrence. |

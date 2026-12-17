@@ -16,10 +16,13 @@
 #include <algorithm>
 #include <array>
 #include <climits>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
 #include <limits>
 #include <map>
+#include <new>
 #include <optional>
 #include <random>
 #include <stdexcept>
@@ -37,6 +40,12 @@ namespace
 namespace fs = std::filesystem;
 using Id = std::uint64_t;
 using BucketFingerprint = std::uint64_t (*)(std::uint64_t);
+using BeforeRestorePublish = void (*)(const fs::path&);
+struct VersionOptions
+{
+    BucketFingerprint bucketFingerprint = [](std::uint64_t value) { return value; };
+    BeforeRestorePublish beforeRestorePublish = nullptr;
+};
 constexpr std::string_view storeHeader = "FOLDERFLOW_VERSION_STORE 1\n";
 constexpr std::string_view manifestHeader = "FOLDERFLOW_VERSION 1";
 constexpr std::size_t chunkSize = 1024 * 1024;
@@ -128,9 +137,11 @@ std::optional<fs::path> utf8Path(std::string_view bytes)
     return fs::path(decoded);
 }
 
-std::optional<fs::path> relativePath(std::string_view bytes, bool stored = false)
+enum class RelativePathUse { input, stored, lookup };
+
+std::optional<fs::path> relativePath(std::string_view bytes, RelativePathUse use = RelativePathUse::input)
 {
-    if (bytes.empty() || (stored && bytes.find('\\') != bytes.npos))
+    if (bytes.empty() || (use == RelativePathUse::stored && bytes.find('\\') != bytes.npos))
         return {};
     fs::path relative;
     while (true)
@@ -138,7 +149,10 @@ std::optional<fs::path> relativePath(std::string_view bytes, bool stored = false
         const auto separator = bytes.find_first_of("/\\");
         const auto part = utf8Path(bytes.substr(0, separator));
         if (!part || part->has_root_path() || part->has_parent_path() ||
-            !isOrdinaryPathComponent(*part) || isProtectedName(*part))
+            !isOrdinaryPathComponent(*part))
+            return {};
+        // Old manifests can contain names that were reserved for restore only in 5.4.
+        if (isProtectedName(*part) && (use == RelativePathUse::input || !isRestoreTemporaryName(*part)))
             return {};
         relative /= *part;
         if (separator == bytes.npos)
@@ -227,7 +241,7 @@ std::optional<fs::path> capturedPath(const Root& root, const Handle& source)
     fs::path relative;
     for (auto part = match.second; part != target.end(); ++part)
         relative /= *part;
-    return relativePath(relative.generic_u8string(), true);
+    return relativePath(relative.generic_u8string(), RelativePathUse::stored);
 }
 
 bool parseNumber(std::string_view token, unsigned base, std::uint64_t& result)
@@ -413,7 +427,7 @@ std::optional<Version> parseManifest(std::string_view bytes, Id file, Id number)
         parseId(lines.field("VERSION ")) != number)
         return {};
 
-    const auto path = relativePath(lines.quoted("PATH "), true);
+    const auto path = relativePath(lines.quoted("PATH "), RelativePathUse::stored);
     const auto name = lines.quoted("NAME ");
     Version record{};
     record.file = file;
@@ -470,17 +484,21 @@ bool isStagingName(std::string_view name)
     return parseNumber(name.substr(6, 16), 16, high) && parseNumber(name.substr(22, 16), 16, low);
 }
 
+std::string randomToken(std::random_device& random)
+{
+    constexpr char digits[] = "0123456789abcdef";
+    std::string token(32, '0');
+    for (auto& digit : token)
+        digit = digits[random() & 15];
+    return token;
+}
+
 fs::path writeStagingFile(const fs::path& staging, std::string_view bytes)
 {
     std::random_device random;
-    constexpr char digits[] = "0123456789abcdef";
     for (int attempt = 0; attempt < 16; ++attempt)
     {
-        std::string token(32, '0');
-        for (auto& digit : token)
-            digit = digits[random() & 15];
-
-        const auto path = staging / ("stage-" + token + ".tmp");
+        const auto path = staging / ("stage-" + randomToken(random) + ".tmp");
         Handle file(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!file)
@@ -984,7 +1002,7 @@ void printVersion(const Version& record, std::ostream& output)
         output << "Content: METADATA_ONLY (metadata only, no stored bytes, non-restorable)\n";
         return;
     }
-    output << "Content: CHUNKED (stored bytes, payload not checked by list/show, restore unavailable)\n"
+    output << "Content: CHUNKED (stored bytes, payload not checked by list/show)\n"
            << "Chunk size: " << chunkSize << " bytes\n"
            << "Chunks: " << record.content->chunks.size() << '\n';
     for (const auto& chunk : record.content->chunks)
@@ -993,7 +1011,7 @@ void printVersion(const Version& record, std::ostream& output)
     output << "File FNV-1a: " << hexId(record.content->fingerprint) << '\n';
 }
 
-enum class Action { save, list, show, chunks };
+enum class Action { save, list, show, chunks, restore };
 
 struct Request
 {
@@ -1044,7 +1062,7 @@ std::optional<Request> parseRequest(int argc, const char* const argv[])
         const std::string_view filter = argv[3];
         if (filter == "--file-id" && (result.file = parseId(argv[4])))
             return result;
-        if (filter == "--path" && (result.path = relativePath(argv[4])))
+        if (filter == "--path" && (result.path = relativePath(argv[4], RelativePathUse::lookup)))
             return result;
         return {};
     }
@@ -1059,6 +1077,16 @@ std::optional<Request> parseRequest(int argc, const char* const argv[])
     if (command == "--version-chunks" && argc == 3)
     {
         result.action = Action::chunks;
+        return result;
+    }
+    if (command == "--version-restore" && (argc == 5 || argc == 7))
+    {
+        result.action = Action::restore;
+        result.file = parseId(argv[3]);
+        result.number = parseId(argv[4]);
+        if (!result.file || !result.number ||
+            (argc == 7 && (std::string_view(argv[5]) != "--to" || !(result.path = relativePath(argv[6])))))
+            return {};
         return result;
     }
     return {};
@@ -1197,7 +1225,225 @@ int reportChunks(const Store& store, const Catalog& catalog, std::ostream& outpu
     return 0;
 }
 
-int execute(const Request& request, BucketFingerprint bucketFingerprint,
+constexpr std::size_t maxRestoreNameLength = 255;
+
+struct RestoreParent
+{
+    Handle directory;
+    fs::path path;
+    fs::path volumePath;
+};
+
+std::optional<RestoreParent> openRestoreParent(const Root& root, const fs::path& relative)
+{
+    if (relative.empty() || relative.has_root_path() || hasProtectedComponent(relative) ||
+        relative.filename().native().size() > maxRestoreNameLength)
+        return {};
+    auto parent = root.path;
+    for (const auto& part : relative.parent_path())
+    {
+        parent /= part;
+        if (pathKind(parent) != PathKind::directory)
+            return {};
+    }
+    Handle directory(CreateFileW(parent.c_str(), FILE_READ_ATTRIBUTES,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                  FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!directory || !GetFileInformationByHandle(directory.get(), &info) ||
+        !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        return {};
+    auto normalized = finalPath(directory, VOLUME_NAME_DOS);
+    auto volumePath = finalPath(directory, VOLUME_NAME_GUID);
+    if (volumePath.has_relative_path() && volumePath.filename().empty())
+        volumePath = volumePath.parent_path();
+    if (normalized.empty() || volumePath.empty() || hasProtectedComponent(volumePath) ||
+        std::mismatch(root.volumePath.begin(), root.volumePath.end(),
+                      volumePath.begin(), volumePath.end()).first != root.volumePath.end())
+        return {};
+    return RestoreParent{std::move(directory), std::move(normalized), std::move(volumePath)};
+}
+
+class RestoreTemporary
+{
+public:
+    explicit RestoreTemporary(std::ostream& errors) : errors_(errors) {}
+
+    ~RestoreTemporary()
+    {
+        if (file_ && !published_)
+        {
+            FILE_DISPOSITION_INFO remove{TRUE};
+            if (!SetFileInformationByHandle(file_.get(), FileDispositionInfo, &remove, sizeof(remove)))
+                errors_ << "Could not remove the owned restore temporary. Inspect "
+                        << path_.generic_u8string() << ".\n";
+        }
+    }
+
+    bool create(const RestoreParent& parent)
+    {
+        std::random_device random;
+        for (int attempt = 0; attempt < 16; ++attempt)
+        {
+            path_ = parent.path / (restoreTemporaryPrefix + randomToken(random) + ".tmp");
+            file_ = Handle(CreateFileW(path_.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE,
+                                       0, nullptr, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            if (file_)
+            {
+                const auto opened = finalPath(file_, VOLUME_NAME_GUID);
+                return !opened.empty() && opened.parent_path() == parent.volumePath;
+            }
+            const auto error = GetLastError();
+            if (error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS)
+                return false;
+        }
+        return false;
+    }
+
+    const Handle& file() const { return file_; }
+
+    DWORD publish(const fs::path& destination)
+    {
+        const auto& name = destination.native();
+        const auto nameBytes = name.size() * sizeof(wchar_t);
+        // FILE_RENAME_INFO ends with a variable-length UTF-16 name.
+        constexpr auto offset = offsetof(FILE_RENAME_INFO, FileName);
+        constexpr auto unit = sizeof(std::max_align_t);
+        const auto size = offset + nameBytes + sizeof(wchar_t);
+        std::vector<std::max_align_t> buffer((std::max(size, sizeof(FILE_RENAME_INFO)) + unit - 1) / unit);
+        auto* storage = reinterpret_cast<unsigned char*>(buffer.data());
+        auto* rename = ::new (storage) FILE_RENAME_INFO{};
+        rename->ReplaceIfExists = FALSE;
+        rename->RootDirectory = nullptr;
+        rename->FileNameLength = static_cast<DWORD>(nameBytes);
+        std::memcpy(storage + offset, name.c_str(), nameBytes + sizeof(wchar_t));
+        if (!SetFileInformationByHandle(file_.get(), FileRenameInfo, rename,
+                                        static_cast<DWORD>(size)))
+            return GetLastError();
+        published_ = true;
+        return ERROR_SUCCESS;
+    }
+
+private:
+    std::ostream& errors_;
+    fs::path path_;
+    Handle file_;
+    bool published_ = false;
+};
+
+bool reconstructVersion(const Store& store, const Version& record, const Handle& output,
+                        std::ostream& errors)
+{
+    std::uint64_t bytesWritten = 0;
+    std::uint64_t fingerprint = fnv1aOffset;
+    for (const auto& chunk : record.content->chunks)
+    {
+        const auto bytes = readInternalFile(store.chunks() / (hexId(chunk.id) + ".bin"),
+                                            static_cast<std::size_t>(chunk.length));
+        if (!bytes || bytes->size() != chunk.length ||
+            appendFnv1a(fnv1aOffset, *bytes) != chunk.fingerprint)
+        {
+            errors << "Could not read or validate restore chunk " << hexId(chunk.id) << ".\n";
+            return false;
+        }
+        DWORD written = 0;
+        if (!WriteFile(output.get(), bytes->data(), static_cast<DWORD>(bytes->size()), &written, nullptr) ||
+            written != bytes->size() || !checkedAdd(bytesWritten, written))
+        {
+            errors << "Could not write the reconstructed file.\n";
+            return false;
+        }
+        fingerprint = appendFnv1a(fingerprint, *bytes);
+    }
+    if (bytesWritten != record.size || fingerprint != record.content->fingerprint)
+    {
+        errors << "Reconstructed bytes do not match the version manifest.\n";
+        return false;
+    }
+    return true;
+}
+
+bool verifyRestoreOutput(const Handle& file, const Version& record)
+{
+    if (!FlushFileBuffers(file.get()) || !SetFilePointerEx(file.get(), LARGE_INTEGER{}, nullptr, FILE_BEGIN))
+        return false;
+    std::array<char, 64 * 1024> buffer;
+    std::uint64_t total = 0;
+    std::uint64_t fingerprint = fnv1aOffset;
+    for (;;)
+    {
+        DWORD read = 0;
+        if (!ReadFile(file.get(), buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr) ||
+            !checkedAdd(total, read) || total > record.size)
+            return false;
+        if (read == 0)
+            return total == record.size && fingerprint == record.content->fingerprint;
+        fingerprint = appendFnv1a(fingerprint, {buffer.data(), read});
+    }
+}
+
+int restoreVersion(const Root& root, const Store& store, const Version& record, const Request& request,
+                   const VersionOptions& options, std::ostream& output, std::ostream& errors)
+{
+    if (!record.content)
+    {
+        errors << "This metadata-only version has no stored bytes to restore.\n";
+        return 1;
+    }
+    const auto& relative = request.path ? *request.path : record.path;
+    const auto parent = openRestoreParent(root, relative);
+    if (!parent)
+    {
+        errors << "Choose a restore destination with an existing ordinary parent outside protected data.\n";
+        return 1;
+    }
+    const auto destination = parent->path / relative.filename();
+    if (pathKind(destination) != PathKind::missing)
+    {
+        errors << "Restore destination already exists or cannot be verified as free.\n";
+        return 1;
+    }
+    RestoreTemporary temporary(errors);
+    if (!temporary.create(*parent))
+    {
+        errors << "Could not create an owned restore temporary in the destination directory.\n";
+        return 2;
+    }
+    if (!reconstructVersion(store, record, temporary.file(), errors))
+        return 2;
+    if (!verifyRestoreOutput(temporary.file(), record))
+    {
+        errors << "Could not flush or verify the reconstructed temporary file.\n";
+        return 2;
+    }
+    const auto rechecked = openRestoreParent(root, relative);
+    if (!rechecked || rechecked->volumePath != parent->volumePath)
+    {
+        errors << "The restore destination directory changed during reconstruction.\n";
+        return 2;
+    }
+    if (options.beforeRestorePublish)
+        options.beforeRestorePublish(destination);
+    const auto result = temporary.publish(rechecked->path / relative.filename());
+    if (result != ERROR_SUCCESS)
+    {
+        if (result == ERROR_FILE_EXISTS || result == ERROR_ALREADY_EXISTS ||
+            GetFileAttributesW(destination.c_str()) != INVALID_FILE_ATTRIBUTES)
+        {
+            errors << "Restore destination already exists. The existing entry was preserved.\n";
+            return 1;
+        }
+        errors << "Could not publish the verified restore without replacement (Windows error "
+                << result << ").\n";
+        return 2;
+    }
+    output << "Restored version " << hexId(record.file) << '/' << hexId(record.number)
+           << " to " << relative.generic_u8string() << " (" << record.size << " bytes).\n";
+    return 0;
+}
+
+int execute(const Request& request, const VersionOptions& options,
             std::ostream& output, std::ostream& errors)
 {
     const auto root = resolveRoot(request.root);
@@ -1232,7 +1478,7 @@ int execute(const Request& request, BucketFingerprint bucketFingerprint,
     if (!store.loadCatalog(catalog, errors))
         return 2;
     if (saving)
-        return saveVersion(source, store, catalog, request, bucketFingerprint, output, errors);
+        return saveVersion(source, store, catalog, request, options.bucketFingerprint, output, errors);
     if (request.action == Action::chunks)
         return reportChunks(store, catalog, output, errors);
     if (request.action == Action::list)
@@ -1246,6 +1492,8 @@ int execute(const Request& request, BucketFingerprint bucketFingerprint,
         const auto version = history->second.find(*request.number);
         if (version != history->second.end())
         {
+            if (request.action == Action::restore)
+                return restoreVersion(*root, store, version->second, request, options, output, errors);
             printVersion(version->second, output);
             return 0;
         }
@@ -1253,8 +1501,8 @@ int execute(const Request& request, BucketFingerprint bucketFingerprint,
     errors << "The requested version does not exist.\n";
     return 1;
 }
-int runVersionCommandWithBuckets(int argc, const char* const argv[], BucketFingerprint bucketFingerprint,
-                                 std::ostream& output, std::ostream& errors)
+int runVersionCommandWithOptions(int argc, const char* const argv[], const VersionOptions& options,
+                                  std::ostream& output, std::ostream& errors)
 {
     const auto request = parseRequest(argc, argv);
     if (!request)
@@ -1263,12 +1511,13 @@ int runVersionCommandWithBuckets(int argc, const char* const argv[], BucketFinge
                << "       folderflow --version-list <root> [--file-id <id> | --path <relative-file>]\n"
                << "       folderflow --version-show <root> <file-id> <version-number>\n"
                << "       folderflow --version-chunks <root>\n"
+               << "       folderflow --version-restore <root> <file-id> <version-number> [--to <relative-file>]\n"
                << "Use positive IDs with exactly 16 lowercase hexadecimal digits.\n";
         return 1;
     }
     try
     {
-        return execute(*request, bucketFingerprint, output, errors);
+        return execute(*request, options, output, errors);
     }
     catch (const std::runtime_error& error)
     {
@@ -1282,8 +1531,18 @@ int runVersionCommandWithBuckets(int argc, const char* const argv[], BucketFinge
 int runVersionCommandWithCollidingBuckets(int argc, const char* const argv[],
                                           std::ostream& output, std::ostream& errors)
 {
-    return runVersionCommandWithBuckets(argc, argv, [](std::uint64_t) -> std::uint64_t { return 0; },
-                                        output, errors);
+    VersionOptions options;
+    options.bucketFingerprint = [](std::uint64_t) -> std::uint64_t { return 0; };
+    return runVersionCommandWithOptions(argc, argv, options, output, errors);
+}
+
+int runVersionCommandWithRestoreHook(int argc, const char* const argv[],
+                                     void (*beforePublish)(const fs::path&),
+                                     std::ostream& output, std::ostream& errors)
+{
+    VersionOptions options;
+    options.beforeRestorePublish = beforePublish;
+    return runVersionCommandWithOptions(argc, argv, options, output, errors);
 }
 #endif
 #endif
@@ -1292,8 +1551,7 @@ int runVersionCommand(int argc, const char* const argv[],
                       std::ostream& output, std::ostream& errors)
 {
 #ifdef _WIN32
-    return runVersionCommandWithBuckets(argc, argv, [](std::uint64_t value) { return value; },
-                                        output, errors);
+    return runVersionCommandWithOptions(argc, argv, {}, output, errors);
 #else
     (void)argc;
     (void)argv;

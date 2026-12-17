@@ -14,16 +14,22 @@ namespace folderflow
 namespace fs = std::filesystem;
 namespace
 {
+fs::path::value_type foldNameCharacter(fs::path::value_type character)
+{
+#ifdef _WIN32
+    if (character >= L'A' && character <= L'Z')
+        character += L'a' - L'A';
+#endif
+    return character;
+}
+
 bool matchesName(const fs::path& name, const char* spelling)
 {
 #ifdef _WIN32
     const auto& native = name.native();
     for (const auto character : native)
     {
-        auto folded = character;
-        if (folded >= L'A' && folded <= L'Z')
-            folded += L'a' - L'A';
-        if (*spelling == '\0' || folded != *spelling)
+        if (*spelling == '\0' || foldNameCharacter(character) != *spelling)
             return false;
         ++spelling;
     }
@@ -44,10 +50,32 @@ bool isVersionDirectoryName(const fs::path& name)
     return matchesName(name, versionDirectoryName);
 }
 
+bool isRestoreTemporaryName(const fs::path& name)
+{
+    constexpr std::size_t prefixLength = sizeof(restoreTemporaryPrefix) - 1;
+    constexpr char suffix[] = ".tmp";
+    const auto& spelling = name.native();
+    if (spelling.size() != prefixLength + 32 + sizeof(suffix) - 1)
+        return false;
+    for (std::size_t i = 0; i < prefixLength; ++i)
+        if (foldNameCharacter(spelling[i]) != restoreTemporaryPrefix[i])
+            return false;
+    for (std::size_t i = prefixLength; i < prefixLength + 32; ++i)
+    {
+        const auto digit = foldNameCharacter(spelling[i]);
+        if (!(digit >= '0' && digit <= '9') && !(digit >= 'a' && digit <= 'f'))
+            return false;
+    }
+    for (std::size_t i = 0; i < sizeof(suffix) - 1; ++i)
+        if (foldNameCharacter(spelling[prefixLength + 32 + i]) != suffix[i])
+            return false;
+    return true;
+}
+
 bool isProtectedName(const fs::path& name)
 {
     return isUndoDirectoryName(name) || isVersionDirectoryName(name) || matchesName(name, ".git") ||
-           matchesName(name, ".folderflow-quarantine");
+           matchesName(name, ".folderflow-quarantine") || isRestoreTemporaryName(name);
 }
 
 bool hasProtectedComponent(const fs::path& path)

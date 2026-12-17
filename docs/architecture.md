@@ -1,6 +1,6 @@
 # FolderFlow Guardian architecture
 
-Current feature checkpoint includes Phase 5.3 verified chunk reuse. The application is a C++17
+Current feature checkpoint includes Phase 5.4 file restoration. The application is a C++17
 console tool for one selected root at a time. Windows is the primary verified
 platform. See the [traceability matrix](REQUIREMENTS_TRACEABILITY.md) for test
 coverage and open requirements.
@@ -29,7 +29,7 @@ flowchart TD
     Undo --> Journal
     Dispatch --> Search["Read and search a saved V1 index"]
     Dispatch --> Quarantine["Quarantine, list and restore by recovery ID"]
-    Dispatch --> Versions["Save, list and show file versions, report chunk references"]
+    Dispatch --> Versions["Save, list, show and restore file versions, report chunk references"]
 ```
 
 The diagram shows data dependencies. Storage, duplicate detection, and index
@@ -40,7 +40,7 @@ quarantine, and loading or searching an existing index do not require a scan.
 
 | Module | Responsibility and key functions |
 | --- | --- |
-| [main.cpp](../src/main.cpp), [cli_dispatcher.cpp](../src/cli_dispatcher.cpp), [menu.cpp](../src/menu.cpp) | `main` delegates to `runCli`. `runCommand` routes arguments and confirms quarantine and restoration. `runMenu` validates inputs and confirms organization and undo. Direct `--organize` and `--undo` do not prompt. |
+| [main.cpp](../src/main.cpp), [cli_dispatcher.cpp](../src/cli_dispatcher.cpp), [menu.cpp](../src/menu.cpp) | `main` delegates to `runCli`. `runCommand` routes arguments and confirms quarantine moves and recovery. `runMenu` validates inputs and confirms organization and undo. Direct `--organize` and `--undo` do not prompt. |
 | [application.cpp](../src/application.cpp) | `runApplication`, `runFolderScan`, and `runStorageAnalysis` present results and partial-result exit codes. The ordinary scan prints an in-memory index count. |
 | [file_metadata.hpp](../src/file_metadata.hpp), [scanner.cpp](../src/scanner.cpp) | `FileScanner::scan` classifies entries, records `ScanIssue` values and returns `ScanResult`. `measureFileSizeByReading` counts buffered binary reads. `mergeSortEntries` and `mergeEntries` order records. |
 | [protected_paths.cpp](../src/protected_paths.cpp) | `isProtectedName`, `hasProtectedComponent`, `isProtectedLocation` and `isOrdinaryPathComponent` support protected names, resolved-root and destination checks, and component validation. Callers also enforce their own parent, link and reparse checks. |
@@ -51,6 +51,7 @@ quarantine, and loading or searching an existing index do not require a scan.
 | [organization.cpp](../src/organization.cpp) | Windows-only `organizeFiles` validates and moves without overwriting. `undoOrganization`, `parseJournal`, `restoreMoves`, `cleanCreatedFolders` and `archiveJournal` implement reverse replay, nonrecursive cleanup and archival. |
 | [duplicate_detector.cpp](../src/duplicate_detector.cpp) | `detectDuplicates` buckets by size, hashes candidates with `hashFile`, then compares bytes using `compareFiles`. `runDuplicateDetection` reports groups, logical-byte estimates and unverifiable files. |
 | [quarantine.cpp](../src/quarantine.cpp) | `quarantineFile` moves one explicitly chosen file and records its metadata. `listQuarantine` reports record state. `restoreQuarantine` uses the recovery ID and refuses an occupied original destination. |
+| [version_store.cpp](../src/version_store.cpp) | `restoreVersion` loads a selected content version from the catalog, streams its ordered chunks, verifies the temporary output and publishes it without replacement. |
 
 ## Algorithms and failure behavior
 
@@ -68,7 +69,7 @@ quarantine, and loading or searching an existing index do not require a scan.
   index comparison checks relative path, optional size and clock tick values
   and suppresses the comparison when the live scan reports an issue.
 - **File safety.** Ordinary scanning excludes `.git`, `.folderflow-quarantine`,
-  `.folderflow-undo` and `.folderflow-versions`. Windows skips reparse points and checks resolved
+  `.folderflow-undo`, `.folderflow-versions`, and reserved restore temporary names. Windows skips reparse points and checks resolved
   locations for protected aliases. Path validation and native no-overwrite
   operations reduce accidental data loss. The code does not provide an atomic
   filesystem view or protection against hostile concurrent mutation.
@@ -85,7 +86,7 @@ quarantine, and loading or searching an existing index do not require a scan.
 | `.folderflow-quarantine/<id>/record.txt` and `payload` | `FOLDERFLOW_QUARANTINE_V1` stores the original path, stored path, size and status. The payload is the whole moved file. Restoration checks the record, size, parent path and destination. | A path/size sanity check with no content integrity proof. Windows and supported Linux filesystems have no-replace move implementations. Crash-atomic recovery and a retention policy are open. |
 | `.folderflow-versions/files/<file-id>/<version>.ffv` and `chunks/<chunk-id>.bin` | `FOLDERFLOW_VERSION 1` records metadata and ordered chunk references. `version_store.cpp` rebuilds reference counts under the store lock, groups live IDs by length and FNV-1a, and reuses candidates only after comparing bytes. New chunks publish before the manifest. | Local Windows NTFS. Reports describe manifest references without validating current payload bytes. Failed saves can leave unreferenced chunks outside the reuse index. |
 
-File reconstruction, chunk reclamation and folder snapshots remain open. The scanner
+Chunk reclamation and folder snapshots remain open. The scanner
 and duplicate detector use transient read buffers. The saved index, undo
 archives, and quarantine payloads have the distinct roles described above.
 
