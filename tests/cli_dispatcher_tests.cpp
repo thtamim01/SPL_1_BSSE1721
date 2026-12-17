@@ -4,6 +4,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <initializer_list>
 #include <iostream>
 #include <memory>
@@ -12,6 +13,7 @@
 #include <streambuf>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -218,6 +220,29 @@ public:
 
 private:
     HANDLE handle_;
+};
+
+class CleanupConfirmationBuffer : public std::streambuf
+{
+public:
+    explicit CleanupConfirmationBuffer(std::function<void()> beforeAnswer)
+        : beforeAnswer_(std::move(beforeAnswer)) {}
+
+protected:
+    int_type underflow() override
+    {
+        if (offered_)
+            return traits_type::eof();
+        offered_ = true;
+        beforeAnswer_();
+        setg(answer_, answer_, answer_ + sizeof(answer_) - 1);
+        return traits_type::to_int_type(*gptr());
+    }
+
+private:
+    std::function<void()> beforeAnswer_;
+    char answer_[5] = "YES\n";
+    bool offered_ = false;
 };
 
 fs::path distinctShortPath(const fs::path& directory)
@@ -930,6 +955,76 @@ int main()
         check(readFile(chunks / "0000000000000002.bin") == "changed",
               "Retry did not publish the expected bytes");
     });
+    test("cleanup revalidates added or rewritten candidates after confirmation", []
+    {
+        for (const bool added : {false, true})
+        {
+            Fixture fixture;
+            const auto root = fixture.root.u8string();
+            const auto chunks = fixture.root / ".folderflow-versions" / "chunks";
+            const auto orphan = chunks / "0000000000000002.bin";
+            const auto other = chunks / "0000000000000003.bin";
+            writeFile(fixture.root / "source.txt", "live");
+            expectOutput(run({"--version-save", root, "source.txt", "--new"}), "Saved version content.");
+            writeFile(orphan, "before");
+            CleanupConfirmationBuffer buffer([&]()
+            {
+                expectOutput(run({"--version-list", root}), "source.txt");
+                writeFile(added ? other : orphan, "change");
+            });
+            std::istream input(&buffer);
+            const auto stale = run({"--version-cleanup", root, "--apply"}, input);
+            check(stale.status == 1 && stale.errors.find("plan changed") != std::string::npos &&
+                  readFile(orphan) == (added ? "before" : "change") &&
+                  (!added || readFile(other) == "change"),
+                  "Cleanup applied a stale confirmation");
+            expectOutput(run({"--version-cleanup", root, "--apply"}, "YES\n"),
+                         added ? "Deleted chunks: 2" : "Deleted chunks: 1");
+        }
+    });
+
+    test("cleanup cannot apply while another operation takes the lock during confirmation", []
+    {
+        Fixture fixture;
+        const auto root = fixture.root.u8string();
+        const auto store = fixture.root / ".folderflow-versions";
+        const auto orphan = store / "chunks" / "0000000000000002.bin";
+        writeFile(fixture.root / "source.txt", "live");
+        expectOutput(run({"--version-save", root, "source.txt", "--new"}), "Saved version content.");
+        writeFile(orphan, "orphan");
+        std::unique_ptr<ReadLock> busy;
+        CleanupConfirmationBuffer buffer([&]() { busy = std::make_unique<ReadLock>(store / "store.lock", 0); });
+        std::istream input(&buffer);
+        const auto blocked = run({"--version-cleanup", root, "--apply"}, input);
+        check(blocked.status == 2 && blocked.errors.find("store is busy") != std::string::npos &&
+              readFile(orphan) == "orphan", "Cleanup did not respect the reacquired lock");
+    });
+
+    test("cleanup stops after a failed deletion and reports remaining orphans", []
+    {
+        Fixture fixture;
+        const auto root = fixture.root.u8string();
+        const auto chunks = fixture.root / ".folderflow-versions" / "chunks";
+        const auto first = chunks / "0000000000000002.bin";
+        const auto locked = chunks / "0000000000000003.bin";
+        writeFile(fixture.root / "source.txt", "live");
+        expectOutput(run({"--version-save", root, "source.txt", "--new"}), "Saved version content.");
+        writeFile(first, "first");
+        writeFile(locked, "locked");
+        {
+            const ReadLock hold(locked, FILE_SHARE_READ);
+            const auto result = run({"--version-cleanup", root, "--apply"}, "YES\n");
+            check(result.status == 2 && result.errors.find("0000000000000003") != std::string::npos &&
+                  result.output.find("Deleted chunks: 1") != std::string::npos &&
+                  result.output.find("Failed deletions: 1") != std::string::npos &&
+                  result.output.find("Remaining orphan chunks: 1") != std::string::npos &&
+                  !fs::exists(first) && readFile(locked) == "locked",
+                  "Cleanup misreported a partial deletion or changed the locked object");
+        }
+        expectOutput(run({"--version-cleanup", root, "--apply"}, "YES\n"), "Deleted chunks: 1");
+        check(readFile(chunks / "0000000000000001.bin") == "live", "Cleanup changed the live object");
+    });
+
 #ifdef FOLDERFLOW_VERSION_TESTING
     test("restore publication preserves a destination created after reconstruction", []
     {

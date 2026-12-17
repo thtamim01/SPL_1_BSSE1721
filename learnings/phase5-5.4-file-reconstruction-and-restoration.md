@@ -51,14 +51,14 @@ directory while the restore is in progress.
 
 | Function | Responsibility |
 | --- | --- |
-| [`Store::loadCatalog`](../src/version_store.cpp#L600) | Load and validate committed histories. |
-| [`openRestoreParent`](../src/version_store.cpp#L1237) | Verify the directory chain and normalized volume path and hold the checked parent open. |
-| [`RestoreTemporary`](../src/version_store.cpp#L1268) and [`publish`](../src/version_store.cpp#L1306) | Exclusively own a sibling file, clean up using its handle, and publish without replacing an occupant. |
-| [`reconstructVersion`](../src/version_store.cpp#L1335) | Replay ordered chunk IDs, validate length and FNV-1a, and write each verified block. |
-| [`verifyRestoreOutput`](../src/version_store.cpp#L1367) | Flush, rewind, and check the actual temporary file. |
-| [`restoreVersion`](../src/version_store.cpp#L1386) | Apply the selected version, destination, and publication checks. |
+| [`Store::loadCatalog`](../src/version_store.cpp#L606) | Load and validate committed histories. |
+| [`openRestoreParent`](../src/version_store.cpp#L1561) | Verify the directory chain and normalized volume path and hold the checked parent open. |
+| [`RestoreTemporary`](../src/version_store.cpp#L1592) and [`publish`](../src/version_store.cpp#L1630) | Exclusively own a sibling file, clean up using its handle, and publish without replacing an occupant. |
+| [`reconstructVersion`](../src/version_store.cpp#L1659) | Replay ordered chunk IDs, validate length and FNV-1a, and write each verified block. |
+| [`verifyRestoreOutput`](../src/version_store.cpp#L1689) | Flush, rewind, and check the actual temporary file. |
+| [`restoreVersion`](../src/version_store.cpp#L1708) | Apply the selected version, destination, and publication checks. |
 | [`isRestoreTemporaryName`](../src/protected_paths.cpp#L53) | Exclude the reserved temporary name pattern from ordinary workflows. |
-| [Late-conflict regression](../tests/cli_dispatcher_tests.cpp#L934) | Occupy the final path after reconstruction and verify no replacement or unrelated cleanup. |
+| [Late-conflict regression](../tests/cli_dispatcher_tests.cpp#L1029) | Occupy the final path after reconstruction and verify no replacement or unrelated cleanup. |
 
 ## Disposable demonstration
 
@@ -183,8 +183,8 @@ Separate failure fixtures damage the final chunk after a valid first chunk.
 They cover missing, unreadable, truncated and same-length corrupt payloads
 and check that no final output or owned temporary remains. The history
 fixture also compares the store's file hashes and reference report before
-and after restore. [Version-store integration cases](../tests/version_metadata_tests.ps1#L94) ·
-[Damaged-chunk cases](../tests/version_metadata_tests.ps1#L154)
+and after restore. [Version-store integration cases](../tests/version_metadata_tests.ps1#L328) ·
+[Damaged-chunk cases](../tests/version_metadata_tests.ps1#L388)
 
 The 17 December 2026 audit rerun under MSYS2 GCC 16.1.0 recorded **156 effective passes,
 0 failures and 9 skips**, including 37 version-store integration passes.

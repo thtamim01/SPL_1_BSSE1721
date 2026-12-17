@@ -102,7 +102,7 @@ shipped in 4.5A.
 | 5.2 | Fixed-size ordered chunk storage | IMPLEMENTED AND VERIFIED | Store and validate 1 MiB chunks before manifest publication. Windows tests cover empty files, short final chunks, persistent ordering and failed publication |
 | 5.3 | Byte-verified chunk reuse and reference counting | IMPLEMENTED AND VERIFIED | Compare actual candidate bytes and rebuild counts from published manifests. Tests cover forced bucket collisions, corruption, repeated references and failed publication |
 | 5.4 | Version reconstruction and restoration | IMPLEMENTED AND VERIFIED | Replay ordered chunks, verify the temporary file, and publish without replacement on Windows NTFS |
-| 5.5 | Cleanup and version regression | NOT IMPLEMENTED | Safely reclaim unreferenced chunks and test changed, unchanged, failed and corrupt data |
+| 5.5 | Cleanup and version regression | IMPLEMENTED AND VERIFIED | Preview and confirm orphan reclamation. Windows tests cover stale plans, validation errors, partial deletion, and restoration afterward |
 
 ## Phase 6 - Snapshots and system reliability
 
@@ -152,7 +152,8 @@ version identity, manifests, failure behavior and proposed acceptance tests.
 Phase 5.1 implements persistent metadata save, list and reload. Phase 5.2
 stores new content-bearing versions in ordered chunks. Phase 5.3 adds
 byte-verified chunk reuse and a read-only reference count report. Phase 5.4
-restores an explicitly selected content version. Phase 5.5 covers reclamation.
+restores an explicitly selected content version. Phase 5.5 reclaims
+unreferenced chunks after preview and confirmation.
 Confirm unresolved scope and policy against the approved proposal when available.
 Chunk storage, reuse, reconstruction and reclamation are separate milestones.
 

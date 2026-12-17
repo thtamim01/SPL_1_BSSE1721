@@ -73,7 +73,241 @@ function Get-VersionObjectHashes([string]$Store) {
         ForEach-Object { "$($_.FullName) $((Get-FileHash -LiteralPath $_.FullName).Hash)" }) -join "`n"
 }
 
+function New-CleanupFixture {
+    $root = New-VersionFixture
+    Write-VersionInput (Join-Path $root 'cleanup.txt') 'saved'
+    $save = Invoke-Version @('--version-save', $root, 'cleanup.txt', '--new')
+    Assert-Version ($save.Status -eq 0) $save.Output
+    Write-VersionInput (Join-Path $root ".folderflow-versions/chunks/$secondId.bin") 'orphan'
+    $root
+}
+
 try {
+    Test-VersionCase 'cleanup on empty and orphan-free stores has no candidates' {
+        $root = New-VersionFixture
+        $empty = Invoke-Version @('--version-cleanup', $root)
+        $store = Join-Path $root '.folderflow-versions'
+        Assert-Version ($empty.Status -eq 0 -and $empty.Output.Contains('No version store exists') -and
+                        !(Test-Path -LiteralPath $store)) $empty.Output
+        Write-VersionInput (Join-Path $root 'file.txt') 'saved'
+        $save = Invoke-Version @('--version-save', $root, 'file.txt', '--new')
+        Assert-Version ($save.Status -eq 0) $save.Output
+        $before = Get-VersionObjectHashes $store
+        $clean = Invoke-Version @('--version-cleanup', $root, '--apply')
+        Assert-Version ($clean.Status -eq 0 -and $clean.Output.Contains('Candidate chunks: 0') -and
+                        $clean.Output.Contains('Candidate payload bytes: 0') -and
+                        !$clean.Output.Contains('Type YES') -and (Get-VersionObjectHashes $store) -ceq $before) $clean.Output
+    }
+
+    Test-VersionCase 'cleanup preview and cancellation preserve orphan objects' {
+        $root = New-CleanupFixture
+        $store = Join-Path $root '.folderflow-versions'
+        $before = Get-VersionObjectHashes $store
+        $preview = Invoke-Version @('--version-cleanup', $root) 'YES'
+        $cancel = Invoke-Version @('--version-cleanup', $root, '--apply') 'yes'
+        Assert-Version ($preview.Status -eq 0 -and $preview.Output.Contains("Orphan chunk $secondId (6 payload bytes)") -and
+                        !$preview.Output.Contains('Type YES') -and
+                        $cancel.Status -eq 0 -and $cancel.Output.Contains('Cleanup cancelled.') -and
+                        (Get-VersionObjectHashes $store) -ceq $before) ($preview.Output + $cancel.Output)
+    }
+
+    Test-VersionCase 'confirmed cleanup preserves shared history even after reusing a deleted orphan ID' {
+        $root = New-VersionFixture
+        $source = Join-Path $root 'repeat.bin'
+        $first = [byte[]]::new(2MB + 3)
+        $first[0] = 255
+        [Array]::Copy($first, 0, $first, 1MB, 1MB)
+        $first[2MB + 1] = 7
+        [IO.File]::WriteAllBytes($source, $first)
+        $one = Invoke-Version @('--version-save', $root, 'repeat.bin', '--new')
+        $second = [byte[]]$first.Clone()
+        $second[2MB + 1] = 8
+        [IO.File]::WriteAllBytes($source, $second)
+        $two = Invoke-Version @('--version-save', $root, 'repeat.bin', '--file-id', $firstId)
+        Assert-Version ($one.Status -eq 0 -and $two.Status -eq 0) ($one.Output + $two.Output)
+        $store = Join-Path $root '.folderflow-versions'
+        $stage = Join-Path $store 'staging/stage-1234567890abcdef1234567890abcdef.tmp'
+        Write-VersionInput $stage 'incomplete staging bytes'
+        $before = Get-VersionObjectHashes $store
+        $orphanA = Join-Path $store 'chunks/0000000000000004.bin'
+        $orphanB = Join-Path $store 'chunks/0000000000000005.bin'
+        Write-VersionInput $orphanB 'four'
+        Write-VersionInput $orphanA 'abc'
+        $clean = Invoke-Version @('--version-cleanup', $root, '--apply') 'YES'
+        Assert-Version ($clean.Status -eq 0 -and $clean.Output.Contains('Candidate payload bytes: 7') -and
+                        $clean.Output.IndexOf('Orphan chunk 0000000000000004') -lt
+                        $clean.Output.IndexOf('Orphan chunk 0000000000000005') -and
+                        $clean.Output.Contains('Deleted chunks: 2') -and $clean.Output.Contains('Failed deletions: 0') -and
+                        $clean.Output.Contains('Remaining orphan chunks: 0') -and
+                        !(Test-Path -LiteralPath $orphanA) -and !(Test-Path -LiteralPath $orphanB) -and
+                        (Get-VersionObjectHashes $store) -ceq $before) $clean.Output
+        $counts = Invoke-Version @('--version-chunks', $root)
+        Assert-ChunkReferences $counts @(
+            "Chunk: $firstId | Bytes: 1048576 | References: 4"
+            "Chunk: $secondId | Bytes: 3 | References: 1"
+            'Chunk: 0000000000000003 | Bytes: 3 | References: 1')
+        [IO.File]::Delete($source)
+        $restoreOne = Invoke-Version @('--version-restore', $root, $firstId, $firstId)
+        $restoreTwo = Invoke-Version @('--version-restore', $root, $firstId, $secondId, '--to', 'second.bin')
+        Assert-Version ($restoreOne.Status -eq 0 -and $restoreTwo.Status -eq 0 -and
+                        [Convert]::ToBase64String([IO.File]::ReadAllBytes($source)) -ceq [Convert]::ToBase64String($first) -and
+                        [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $root 'second.bin'))) -ceq [Convert]::ToBase64String($second) -and
+                        (Get-VersionObjectHashes $store) -ceq $before) ($restoreOne.Output + $restoreTwo.Output)
+        Write-VersionInput $source 'novel'
+        $next = Invoke-Version @('--version-save', $root, 'repeat.bin', '--file-id', $firstId)
+        Assert-Version ($next.Status -eq 0 -and $next.Output.Contains('Chunk: 0000000000000004 ') -and
+                        [IO.File]::ReadAllText($orphanA) -ceq 'novel') $next.Output
+        $afterReuseOne = Invoke-Version @('--version-restore', $root, $firstId, $firstId, '--to', 'reuse-v1.bin')
+        $afterReuseTwo = Invoke-Version @('--version-restore', $root, $firstId, $secondId, '--to', 'reuse-v2.bin')
+        Assert-Version ($afterReuseOne.Status -eq 0 -and $afterReuseTwo.Status -eq 0 -and
+                        [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $root 'reuse-v1.bin'))) -ceq [Convert]::ToBase64String($first) -and
+                        [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $root 'reuse-v2.bin'))) -ceq [Convert]::ToBase64String($second)) ($afterReuseOne.Output + $afterReuseTwo.Output)
+    }
+
+    foreach ($damage in @('manifest gap', 'malformed manifest', 'unreadable manifest', 'missing chunk', 'corrupt chunk')) {
+        Test-VersionCase "cleanup fails closed with $damage" {
+            $root = New-CleanupFixture
+            $store = Join-Path $root '.folderflow-versions'
+            $manifest = Join-Path $store "files/$firstId/$firstId.ffv"
+            $live = Join-Path $store "chunks/$firstId.bin"
+            $orphan = Join-Path $store "chunks/$secondId.bin"
+            $hold = $null
+            switch ($damage) {
+                'manifest gap' {
+                    $next = Invoke-Version @('--version-save', $root, 'cleanup.txt', '--file-id', $firstId)
+                    Assert-Version ($next.Status -eq 0) $next.Output
+                    [IO.File]::Delete($manifest)
+                }
+                'malformed manifest' { Write-VersionInput $manifest 'damaged' }
+                'unreadable manifest' { $hold = [IO.File]::Open($manifest, 'Open', 'Read', 'None') }
+                'missing chunk' { [IO.File]::Delete($live) }
+                'corrupt chunk' { Write-VersionInput $live 'xaved' }
+            }
+            try {
+                $blocked = Invoke-Version @('--version-cleanup', $root, '--apply') 'YES'
+                Assert-Version ($blocked.Status -eq 2 -and !$blocked.Output.Contains('Type YES') -and
+                                [IO.File]::ReadAllText($orphan) -ceq 'orphan') $blocked.Output
+            } finally {
+                if ($null -ne $hold) { $hold.Dispose() }
+            }
+        }
+    }
+
+    Test-VersionCase 'cleanup rejects a valid manifest checksum with an inconsistent whole-file fingerprint' {
+        $root = New-CleanupFixture
+        $store = Join-Path $root '.folderflow-versions'
+        $manifest = Join-Path $store "files/$firstId/$firstId.ffv"
+        $original = [IO.File]::ReadAllText($manifest)
+        $modified = $original.Substring(0, $original.IndexOf('MANIFEST_FNV64 ')).Replace(
+            'FILE_FNV64 853a300d6fd23524', 'FILE_FNV64 0000000000000000') + "MANIFEST_FNV64 3606ed7c588e91ea`n"
+        [IO.File]::WriteAllText($manifest, $modified, [Text.Encoding]::ASCII)
+        $before = Get-VersionObjectHashes $store
+        $blocked = Invoke-Version @('--version-cleanup', $root, '--apply') 'YES'
+        Assert-Version ($blocked.Status -eq 2 -and $blocked.Output.Contains('inconsistent file fingerprint') -and
+                        !$blocked.Output.Contains('Type YES') -and (Get-VersionObjectHashes $store) -ceq $before) $blocked.Output
+    }
+
+    Test-VersionCase 'capture restore and cleanup all refuse a store lock held by another process' {
+        $root = New-CleanupFixture
+        $store = Join-Path $root '.folderflow-versions'
+        $lock = [IO.File]::Open((Join-Path $store 'store.lock'), 'Open', 'Read', 'None')
+        try {
+            foreach ($arguments in @(
+                ,@('--version-save', $root, 'cleanup.txt', '--file-id', $firstId)
+                ,@('--version-restore', $root, $firstId, $firstId, '--to', 'blocked.txt')
+                ,@('--version-cleanup', $root, '--apply')
+            )) {
+                $busy = Invoke-Version $arguments 'YES'
+                Assert-Version ($busy.Status -eq 2 -and $busy.Output.Contains('store is busy')) $busy.Output
+            }
+            Assert-Version (!(Test-Path -LiteralPath (Join-Path $root 'blocked.txt')) -and
+                            !(Test-Path -LiteralPath (Join-Path $store "files/$firstId/$secondId.ffv")) -and
+                            [IO.File]::ReadAllText((Join-Path $store "chunks/$secondId.bin")) -ceq 'orphan') 'A blocked operation changed the fixture'
+        } finally {
+            $lock.Dispose()
+        }
+    }
+
+    Test-VersionCase 'a second cleanup process can invalidate a waiting confirmation' {
+        $root = New-CleanupFixture
+        $chunks = Join-Path $root '.folderflow-versions/chunks'
+        $original = Join-Path $chunks "$secondId.bin"
+        $replacement = Join-Path $chunks '0000000000000003.bin'
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = $versionExe
+        $start.Arguments = '--version-cleanup "{0}" --apply' -f $root
+        $start.UseShellExecute = $false
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $waiting = [Diagnostics.Process]::Start($start)
+        try {
+            $stderr = $waiting.StandardError.ReadToEndAsync()
+            foreach ($expected in @('Chunk cleanup preview', "Orphan chunk $secondId (6 payload bytes)",
+                                     'Candidate chunks: 1', 'Candidate payload bytes: 6')) {
+                $line = $waiting.StandardOutput.ReadLineAsync()
+                Assert-Version ($line.Wait(10000) -and $line.Result -ceq $expected) "Waiting cleanup did not show $expected"
+            }
+            $second = Invoke-Version @('--version-cleanup', $root, '--apply') 'YES'
+            Assert-Version ($second.Status -eq 0 -and $second.Output.Contains('Deleted chunks: 1') -and
+                            !(Test-Path -LiteralPath $original)) $second.Output
+            Write-VersionInput $replacement 'new orphan'
+            $waiting.StandardInput.WriteLine('YES')
+            $waiting.StandardInput.Close()
+            $stdout = $waiting.StandardOutput.ReadToEndAsync()
+            Assert-Version ($waiting.WaitForExit(10000) -and $stdout.Wait(10000) -and $stderr.Wait(10000)) 'Waiting cleanup did not finish'
+            Assert-Version ($waiting.ExitCode -eq 1 -and $stderr.Result.Contains('cleanup plan changed') -and
+                            $stdout.Result.Contains('Orphan chunk 0000000000000003') -and
+                            [IO.File]::ReadAllText($replacement) -ceq 'new orphan') ($stdout.Result + $stderr.Result)
+        } finally {
+            if (!$waiting.HasExited) {
+                $waiting.Kill()
+                $null = $waiting.WaitForExit(10000)
+            }
+            $waiting.Dispose()
+        }
+    }
+
+    Test-VersionCase 'a chunk with an alternate data stream blocks cleanup and preserves both streams' {
+        $root = New-CleanupFixture
+        $orphan = Join-Path $root ".folderflow-versions/chunks/$secondId.bin"
+        Set-Content -LiteralPath $orphan -Stream 'untracked' -Value 'extra bytes' -NoNewline
+        $blocked = Invoke-Version @('--version-cleanup', $root, '--apply') 'YES'
+        Assert-Version ($blocked.Status -eq 2 -and $blocked.Output.Contains('Unsafe or unreadable cleanup chunk') -and
+                        !$blocked.Output.Contains('Type YES') -and [IO.File]::ReadAllText($orphan) -ceq 'orphan' -and
+                        (Get-Content -LiteralPath $orphan -Stream 'untracked' -Raw) -ceq 'extra bytes') $blocked.Output
+    }
+
+    Test-VersionCase 'unknown chunk entries and protected roots block cleanup' {
+        $root = New-CleanupFixture
+        $store = Join-Path $root '.folderflow-versions'
+        $unknown = Join-Path $store 'chunks/notes.txt'
+        Write-VersionInput $unknown 'user bytes'
+        $before = Get-VersionObjectHashes $store
+        $blocked = Invoke-Version @('--version-cleanup', $root, '--apply') 'YES'
+        $protected = Invoke-Version @('--version-cleanup', $store, '--apply') 'YES'
+        Assert-Version ($blocked.Status -eq 2 -and $blocked.Output.Contains('Unexpected chunk directory entry') -and
+                        $protected.Status -eq 1 -and (Get-VersionObjectHashes $store) -ceq $before) ($blocked.Output + $protected.Output)
+    }
+
+    Test-VersionCase 'a reparse point with an otherwise eligible chunk name blocks cleanup' {
+        $root = New-CleanupFixture
+        $outside = New-VersionFixture
+        $sentinel = Join-Path $outside 'keep.txt'
+        Write-VersionInput $sentinel 'untouched'
+        $junction = Join-Path $root '.folderflow-versions/chunks/0000000000000003.bin'
+        try { $null = New-Item -ItemType Junction -Path $junction -Target $outside }
+        catch { throw [System.NotSupportedException]::new('Could not create the disposable Windows junction.') }
+        try {
+            $blocked = Invoke-Version @('--version-cleanup', $root, '--apply') 'YES'
+            Assert-Version ($blocked.Status -eq 2 -and $blocked.Output.Contains('Unsafe or unreadable cleanup chunk') -and
+                            [IO.File]::ReadAllText($sentinel) -ceq 'untouched' -and
+                            [IO.File]::ReadAllText((Join-Path $root ".folderflow-versions/chunks/$secondId.bin")) -ceq 'orphan') $blocked.Output
+        } finally {
+            [IO.Directory]::Delete($junction, $false)
+        }
+    }
+
     Test-VersionCase 'single chunk restores to an alternate destination without overwriting the original' {
         $root = New-VersionFixture
         $source = Join-Path $root 'report.txt'

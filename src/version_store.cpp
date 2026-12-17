@@ -1,5 +1,6 @@
 #include "version_store.hpp"
 
+#include <istream>
 #include <ostream>
 
 #ifdef _WIN32
@@ -450,13 +451,8 @@ std::optional<Version> parseManifest(std::string_view bytes, Id file, Id number)
     return record;
 }
 
-std::optional<std::string> readInternalFile(const fs::path& path, std::size_t limit)
+std::optional<std::string> readBoundedFile(const Handle& file, std::size_t limit)
 {
-    const Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                 OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-    BY_HANDLE_FILE_INFORMATION info{};
-    if (!fileInformation(file, info, true))
-        return {};
     std::string bytes;
     std::array<char, 4096> block;
     for (;;)
@@ -469,6 +465,16 @@ std::optional<std::string> readInternalFile(const fs::path& path, std::size_t li
             return bytes;
         bytes.append(block.data(), read);
     }
+}
+
+std::optional<std::string> readInternalFile(const fs::path& path, std::size_t limit)
+{
+    const Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                 OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!fileInformation(file, info, true))
+        return {};
+    return readBoundedFile(file, limit);
 }
 
 std::optional<std::string> readMetadataFile(const fs::path& path)
@@ -1011,7 +1017,7 @@ void printVersion(const Version& record, std::ostream& output)
     output << "File FNV-1a: " << hexId(record.content->fingerprint) << '\n';
 }
 
-enum class Action { save, list, show, chunks, restore };
+enum class Action { save, list, show, chunks, restore, cleanup };
 
 struct Request
 {
@@ -1021,6 +1027,7 @@ struct Request
     std::optional<Id> file;
     std::optional<Id> number;
     bool metadataOnly = false;
+    bool applyCleanup = false;
 };
 
 std::optional<Request> parseRequest(int argc, const char* const argv[])
@@ -1087,6 +1094,12 @@ std::optional<Request> parseRequest(int argc, const char* const argv[])
         if (!result.file || !result.number ||
             (argc == 7 && (std::string_view(argv[5]) != "--to" || !(result.path = relativePath(argv[6])))))
             return {};
+        return result;
+    }
+    if (command == "--version-cleanup" && (argc == 3 || (argc == 4 && std::string_view(argv[3]) == "--apply")))
+    {
+        result.action = Action::cleanup;
+        result.applyCleanup = argc == 4;
         return result;
     }
     return {};
@@ -1225,6 +1238,317 @@ int reportChunks(const Store& store, const Catalog& catalog, std::ostream& outpu
     return 0;
 }
 
+std::optional<std::string> readVersionChunk(const Store& store, const Chunk& chunk)
+{
+    auto bytes = readInternalFile(store.chunks() / (hexId(chunk.id) + ".bin"),
+                                  static_cast<std::size_t>(chunk.length));
+    if (!bytes || bytes->size() != chunk.length ||
+        appendFnv1a(fnv1aOffset, *bytes) != chunk.fingerprint)
+        return {};
+    return bytes;
+}
+
+struct CleanupObject
+{
+    std::uint64_t length;
+    DWORD volume;
+    std::uint64_t fileIndex;
+    std::uint64_t modified;
+    std::uint64_t fingerprint = 0;
+
+    bool operator==(const CleanupObject& other) const
+    {
+        return length == other.length && volume == other.volume && fileIndex == other.fileIndex &&
+               modified == other.modified && fingerprint == other.fingerprint;
+    }
+};
+
+struct CleanupPlan
+{
+    std::map<Id, CleanupObject> orphans;
+    std::uint64_t payloadBytes = 0;
+};
+
+struct CleanupInspection
+{
+    Catalog catalog;
+    Handle chunkDirectory;
+    fs::path chunkVolumePath;
+    CleanupPlan plan;
+};
+
+bool cleanupHasCompleteSequences(const Catalog& catalog, std::ostream& errors)
+{
+    Id previousFile = 0;
+    for (const auto& [file, versions] : catalog.histories)
+    {
+        if (file - previousFile != 1)
+        {
+            errors << "Cleanup found a gap before history " << hexId(file) << ".\n";
+            return false;
+        }
+        previousFile = file;
+        Id previousVersion = 0;
+        for (const auto& entry : versions)
+        {
+            if (entry.first - previousVersion != 1)
+            {
+                errors << "Cleanup found a gap before manifest " << hexId(file)
+                       << '/' << hexId(entry.first) << ".\n";
+                return false;
+            }
+            previousVersion = entry.first;
+        }
+    }
+    return true;
+}
+
+bool hasOnlyUnnamedDataStream(const Handle& file)
+{
+    alignas(FILE_STREAM_INFO) std::array<unsigned char, 1024> buffer{};
+    if (!GetFileInformationByHandleEx(file.get(), FileStreamInfo, buffer.data(), buffer.size()))
+        return false;
+
+    FILE_STREAM_INFO stream{};
+    std::memcpy(&stream, buffer.data(), sizeof(stream));
+    constexpr wchar_t unnamed[] = L"::$DATA";
+    constexpr auto nameBytes = sizeof(unnamed) - sizeof(wchar_t);
+    return stream.NextEntryOffset == 0 && stream.StreamNameLength == nameBytes &&
+           std::memcmp(buffer.data() + offsetof(FILE_STREAM_INFO, StreamName), unnamed, nameBytes) == 0;
+}
+
+std::optional<CleanupObject> inspectCleanupObject(const Handle& file, const fs::path& expectedPath)
+{
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!fileInformation(file, info, true) || finalPath(file, VOLUME_NAME_GUID) != expectedPath ||
+        !hasOnlyUnnamedDataStream(file))
+        return {};
+    const auto length = joinWords(info.nFileSizeHigh, info.nFileSizeLow);
+    if (length == 0 || length > chunkSize)
+        return {};
+    return CleanupObject{length, info.dwVolumeSerialNumber, joinWords(info.nFileIndexHigh, info.nFileIndexLow),
+                         joinWords(info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime)};
+}
+
+bool fingerprintCleanupObject(const Handle& file, CleanupObject& object)
+{
+    const auto bytes = readBoundedFile(file, static_cast<std::size_t>(object.length));
+    if (!bytes || bytes->size() != object.length)
+        return false;
+    object.fingerprint = appendFnv1a(fnv1aOffset, *bytes);
+    return true;
+}
+
+bool validateCleanupPayloads(const Store& store, const Catalog& catalog, std::ostream& errors)
+{
+    for (const auto& history : catalog.histories)
+    {
+        for (const auto& entry : history.second)
+        {
+            const auto& record = entry.second;
+            if (!record.content)
+                continue;
+            auto fingerprint = fnv1aOffset;
+            for (const auto& chunk : record.content->chunks)
+            {
+                const auto bytes = readVersionChunk(store, chunk);
+                if (!bytes)
+                {
+                    errors << "Cleanup could not validate live chunk " << hexId(chunk.id) << ".\n";
+                    return false;
+                }
+                fingerprint = appendFnv1a(fingerprint, *bytes);
+            }
+            if (fingerprint != record.content->fingerprint)
+            {
+                errors << "Cleanup found an inconsistent file fingerprint for version "
+                       << hexId(record.file) << '/' << hexId(record.number) << ".\n";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool buildCleanupPlan(const Root& root, const Store& store, CleanupInspection& inspection,
+                      std::ostream& errors)
+{
+    auto& catalog = inspection.catalog;
+    if (!store.loadCatalog(catalog, errors) || !cleanupHasCompleteSequences(catalog, errors))
+        return false;
+    const auto chunks = store.chunks();
+    if (pathKind(chunks) == PathKind::missing && catalog.references.empty())
+        return true;
+
+    inspection.chunkDirectory = Handle(CreateFileW(chunks.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    inspection.chunkVolumePath = root.volumePath / chunks.parent_path().filename() / chunks.filename();
+    BY_HANDLE_FILE_INFORMATION directoryInfo{};
+    if (!inspection.chunkDirectory ||
+        !GetFileInformationByHandle(inspection.chunkDirectory.get(), &directoryInfo) ||
+        !(directoryInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (directoryInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        finalPath(inspection.chunkDirectory, VOLUME_NAME_GUID) != inspection.chunkVolumePath)
+    {
+        errors << "Cleanup could not verify the chunk directory.\n";
+        return false;
+    }
+
+    std::size_t foundReferenced = 0;
+    for (const auto& entry : fs::directory_iterator(chunks))
+    {
+        const auto leaf = entry.path().filename();
+        const auto id = leaf.extension() == ".bin" ? parseId(leaf.stem().generic_u8string()) : std::nullopt;
+        if (!id)
+        {
+            errors << "Unexpected chunk directory entry: " << leaf.generic_u8string() << ".\n";
+            return false;
+        }
+        const Handle file(CreateFileW(entry.path().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                      OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        auto object = inspectCleanupObject(file, inspection.chunkVolumePath / leaf);
+        if (!object)
+        {
+            errors << "Unsafe or unreadable cleanup chunk " << hexId(*id) << ".\n";
+            return false;
+        }
+        if (catalog.references.find(*id) != catalog.references.end())
+        {
+            ++foundReferenced;
+            continue;
+        }
+        if (!fingerprintCleanupObject(file, *object) ||
+            !checkedAdd(inspection.plan.payloadBytes, object->length))
+        {
+            errors << "Cleanup could not validate or count orphan chunk " << hexId(*id) << ".\n";
+            return false;
+        }
+        inspection.plan.orphans.emplace(*id, *object);
+    }
+    if (foundReferenced != catalog.references.size())
+    {
+        errors << "Cleanup found missing referenced chunks.\n";
+        return false;
+    }
+    return validateCleanupPayloads(store, catalog, errors);
+}
+
+void printCleanupPlan(const CleanupPlan& plan, std::ostream& output)
+{
+    output << "Chunk cleanup preview\n";
+    for (const auto& [id, object] : plan.orphans)
+        output << "Orphan chunk " << hexId(id) << " (" << object.length << " payload bytes)\n";
+    output << "Candidate chunks: " << plan.orphans.size()
+           << "\nCandidate payload bytes: " << plan.payloadBytes << '\n';
+}
+
+bool deleteCleanupObject(const Store& store, const CleanupInspection& inspection,
+                         Id id, const CleanupObject& approved, std::ostream& errors)
+{
+    if (inspection.catalog.references.find(id) != inspection.catalog.references.end())
+    {
+        errors << "Cleanup refused a referenced chunk " << hexId(id) << ".\n";
+        return false;
+    }
+    const auto leaf = hexId(id) + ".bin";
+    const auto path = store.chunks() / leaf;
+    Handle file(CreateFileW(path.c_str(), GENERIC_READ | DELETE, 0, nullptr,
+                            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    auto current = inspectCleanupObject(file, inspection.chunkVolumePath / leaf);
+    if (!current || !fingerprintCleanupObject(file, *current) || !(*current == approved))
+    {
+        errors << "Could not recheck or open orphan chunk " << hexId(id) << " exclusively for deletion.\n";
+        return false;
+    }
+    FILE_DISPOSITION_INFO remove{TRUE};
+    if (!SetFileInformationByHandle(file.get(), FileDispositionInfo, &remove, sizeof(remove)) ||
+        !file.close())
+    {
+        errors << "Could not delete orphan chunk " << hexId(id) << " (Windows error "
+               << GetLastError() << ").\n";
+        return false;
+    }
+    if (pathKind(path) != PathKind::missing)
+    {
+        errors << "Could not confirm removal of orphan chunk " << hexId(id) << ".\n";
+        return false;
+    }
+    return true;
+}
+
+int applyCleanupPlan(const Store& store, const CleanupInspection& inspection,
+                     std::ostream& output, std::ostream& errors)
+{
+    std::size_t deleted = 0;
+    for (const auto& [id, object] : inspection.plan.orphans)
+    {
+        if (!deleteCleanupObject(store, inspection, id, object, errors))
+            break;
+        ++deleted;
+        output << "Deleted orphan chunk " << hexId(id) << " (" << object.length << " payload bytes)\n";
+    }
+    const bool failed = deleted != inspection.plan.orphans.size();
+    output << "Deleted chunks: " << deleted << "\nFailed deletions: " << (failed ? 1 : 0) << '\n';
+    const auto remaining = store.inspectChunks(inspection.catalog, ChunkInspection::report, errors);
+    if (remaining)
+        output << "Remaining orphan chunks: " << remaining->orphans << '\n';
+    else
+        output << "Remaining orphan count unavailable.\n";
+    return failed || !remaining ? 2 : 0;
+}
+
+int runChunkCleanup(const Root& root, bool apply, std::istream& input,
+                    std::ostream& output, std::ostream& errors)
+{
+    CleanupPlan approved;
+    {
+        Store store;
+        const auto state = store.open(root, false, errors);
+        if (state == StoreState::missing)
+        {
+            output << "No version store exists for this root.\n";
+            return 0;
+        }
+        CleanupInspection inspection;
+        if (state != StoreState::ready || !buildCleanupPlan(root, store, inspection, errors))
+            return 2;
+        approved = std::move(inspection.plan);
+    }
+    printCleanupPlan(approved, output);
+    if (!apply || approved.orphans.empty())
+        return 0;
+
+    output << "Type YES to delete the listed orphan chunks, or press Enter to cancel: " << std::flush;
+    std::string answer;
+    if (!std::getline(input, answer) || answer != "YES")
+    {
+        output << "Cleanup cancelled.\n";
+        return 0;
+    }
+
+    const auto currentRoot = resolveRoot(root.path);
+    if (!currentRoot || currentRoot->volumePath != root.volumePath)
+    {
+        errors << "The cleanup root changed. Run a new preview before applying cleanup.\n";
+        return 2;
+    }
+    Store store;
+    const auto state = store.open(*currentRoot, false, errors);
+    if (state == StoreState::missing)
+        errors << "The version store disappeared after preview.\n";
+    CleanupInspection inspection;
+    if (state != StoreState::ready || !buildCleanupPlan(*currentRoot, store, inspection, errors))
+        return 2;
+    if (inspection.plan.orphans != approved.orphans)
+    {
+        errors << "The cleanup plan changed. Run cleanup again and confirm the new plan.\n";
+        printCleanupPlan(inspection.plan, output);
+        return 1;
+    }
+    return applyCleanupPlan(store, inspection, output, errors);
+}
+
 constexpr std::size_t maxRestoreNameLength = 255;
 
 struct RestoreParent
@@ -1339,10 +1663,8 @@ bool reconstructVersion(const Store& store, const Version& record, const Handle&
     std::uint64_t fingerprint = fnv1aOffset;
     for (const auto& chunk : record.content->chunks)
     {
-        const auto bytes = readInternalFile(store.chunks() / (hexId(chunk.id) + ".bin"),
-                                            static_cast<std::size_t>(chunk.length));
-        if (!bytes || bytes->size() != chunk.length ||
-            appendFnv1a(fnv1aOffset, *bytes) != chunk.fingerprint)
+        const auto bytes = readVersionChunk(store, chunk);
+        if (!bytes)
         {
             errors << "Could not read or validate restore chunk " << hexId(chunk.id) << ".\n";
             return false;
@@ -1444,7 +1766,7 @@ int restoreVersion(const Root& root, const Store& store, const Version& record, 
 }
 
 int execute(const Request& request, const VersionOptions& options,
-            std::ostream& output, std::ostream& errors)
+            std::istream& input, std::ostream& output, std::ostream& errors)
 {
     const auto root = resolveRoot(request.root);
     if (!root)
@@ -1452,6 +1774,8 @@ int execute(const Request& request, const VersionOptions& options,
         errors << "Choose an ordinary local NTFS root outside protected data.\n";
         return 1;
     }
+    if (request.action == Action::cleanup)
+        return runChunkCleanup(*root, request.applyCleanup, input, output, errors);
     const bool saving = request.action == Action::save;
     CaptureSource source;
     if (saving)
@@ -1502,7 +1826,7 @@ int execute(const Request& request, const VersionOptions& options,
     return 1;
 }
 int runVersionCommandWithOptions(int argc, const char* const argv[], const VersionOptions& options,
-                                  std::ostream& output, std::ostream& errors)
+                                 std::istream& input, std::ostream& output, std::ostream& errors)
 {
     const auto request = parseRequest(argc, argv);
     if (!request)
@@ -1512,12 +1836,13 @@ int runVersionCommandWithOptions(int argc, const char* const argv[], const Versi
                << "       folderflow --version-show <root> <file-id> <version-number>\n"
                << "       folderflow --version-chunks <root>\n"
                << "       folderflow --version-restore <root> <file-id> <version-number> [--to <relative-file>]\n"
+               << "       folderflow --version-cleanup <root> [--apply]\n"
                << "Use positive IDs with exactly 16 lowercase hexadecimal digits.\n";
         return 1;
     }
     try
     {
-        return execute(*request, options, output, errors);
+        return execute(*request, options, input, output, errors);
     }
     catch (const std::runtime_error& error)
     {
@@ -1533,7 +1858,8 @@ int runVersionCommandWithCollidingBuckets(int argc, const char* const argv[],
 {
     VersionOptions options;
     options.bucketFingerprint = [](std::uint64_t) -> std::uint64_t { return 0; };
-    return runVersionCommandWithOptions(argc, argv, options, output, errors);
+    std::istream input(nullptr);
+    return runVersionCommandWithOptions(argc, argv, options, input, output, errors);
 }
 
 int runVersionCommandWithRestoreHook(int argc, const char* const argv[],
@@ -1542,19 +1868,21 @@ int runVersionCommandWithRestoreHook(int argc, const char* const argv[],
 {
     VersionOptions options;
     options.beforeRestorePublish = beforePublish;
-    return runVersionCommandWithOptions(argc, argv, options, output, errors);
+    std::istream input(nullptr);
+    return runVersionCommandWithOptions(argc, argv, options, input, output, errors);
 }
 #endif
 #endif
 
 int runVersionCommand(int argc, const char* const argv[],
-                      std::ostream& output, std::ostream& errors)
+                      std::istream& input, std::ostream& output, std::ostream& errors)
 {
 #ifdef _WIN32
-    return runVersionCommandWithOptions(argc, argv, {}, output, errors);
+    return runVersionCommandWithOptions(argc, argv, {}, input, output, errors);
 #else
     (void)argc;
     (void)argv;
+    (void)input;
     (void)output;
     errors << "Version metadata commands require Windows with local NTFS storage.\n";
     return 1;

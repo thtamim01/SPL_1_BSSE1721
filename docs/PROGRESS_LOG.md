@@ -206,3 +206,20 @@
 - MSYS2 GCC 16.1.0 built the program. All eight suites reported
   156 effective passes, 0 failures and 9 skips, including 37 version-store
   integration passes. [Phase 5.4 learning guide](../learnings/phase5-5.4-file-reconstruction-and-restoration.md)
+
+## 17 December 2026 — Phase 5.5 safe chunk cleanup
+
+- Started from `76eb33a59fd869ca1d936729d954c54acbd811cd`. Cleanup previews
+  orphan IDs and payload bytes and rebuilds the plan under the store lock
+  after confirmation. Changed plans and invalid catalogs block deletion.
+- The disposable demo removed two orphans totaling seven payload bytes,
+  then restored both committed versions byte-for-byte.
+- All eight Windows C++17 suites recorded 171 effective passes, 0 failures
+  and 9 skips, including 49 version-store integration passes. The dispatcher
+  verified stale consent, lock contention and a partial deletion failure.
+  [Phase 5.5 learning guide](../learnings/phase5-5.5-safe-chunk-cleanup.md)
+- The safety audit found that deleting a chunk could also erase its attached
+  NTFS alternate data. Cleanup now rejects these objects before confirmation
+  and before deletion. Cross-process tests verified lock contention and stale
+  consent. Both historical versions still restored after reusing a deleted
+  orphan ID. The audit run recorded 173 effective passes, 0 failures and 9 skips.

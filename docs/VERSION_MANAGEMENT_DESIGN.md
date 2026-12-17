@@ -11,7 +11,8 @@ This document retains the reviewed design and describes later planned behavior.
 See the [Phase 5.1 metadata guide](../learnings/phase5-5.1-persistent-version-metadata.md),
 the [Phase 5.2 chunk storage guide](../learnings/phase5-5.2-fixed-size-chunk-storage.md),
 the [Phase 5.3 reuse guide](../learnings/phase5-5.3-chunk-deduplication-and-reference-counting.md),
-and the [Phase 5.4 restore guide](../learnings/phase5-5.4-file-reconstruction-and-restoration.md).
+the [Phase 5.4 restore guide](../learnings/phase5-5.4-file-reconstruction-and-restoration.md)
+and the [Phase 5.5 cleanup guide](../learnings/phase5-5.5-safe-chunk-cleanup.md).
 
 | Milestone | Deliverable and exit condition |
 | --- | --- |
@@ -66,6 +67,7 @@ folderflow --version-list <root> [--file-id <id> | --path <relative-file>]
 folderflow --version-show <root> <file-id> <version-number>
 folderflow --version-chunks <root>
 folderflow --version-restore <root> <file-id> <version-number> [--to <relative-file>]
+folderflow --version-cleanup <root> [--apply]
 ```
 
 Use exit status `0` for success, including an empty history listing, `1` for
@@ -168,8 +170,9 @@ version number above the highest committed number in that file directory.
 Allocate a new chunk ID above both the largest object filename and every
 chunk ID in published manifests, including retired ones if retirement is
 introduced. Increase the in-memory maximum as each new chunk is allocated.
-These rules avoid a separate persistent counter and reuse of already
-published IDs while the catalog and its reserved directories remain intact.
+These rules avoid a separate persistent counter and reserve all IDs in the
+published manifests and existing chunk files. A deleted highest orphan ID
+can become available again. It had no committed manifest reference.
 If a counter reaches its maximum, refuse allocation without wrapping or
 falling back to a lower ID.
 
@@ -382,20 +385,25 @@ exclude staging files, manifests, and filesystem allocation overhead.
 It does not read or verify payload bytes. Recognised orphan IDs remain
 outside the reuse index and the logical reference counts.
 
-Reclamation in 5.5 defaults to a read-only plan. For a confirmed reclaim,
-take the lock and rebuild the plan. Finish enumeration and validate all
-committed manifests and live payloads before the first deletion. An
+In 5.5, `--version-cleanup` defaults to a read-only plan. With `--apply`,
+display the plan and release the store lock while waiting for `YES`.
+Take the lock again and rebuild the plan before deletion. Finish enumeration
+and validate all committed manifests and live payloads. An
 enumeration error, unreadable, malformed, missing, corrupt or linked required
 entry, or count overflow cancels the whole reclaim. Never omit a failed
-manifest and continue counting. If the candidate set has changed since
-preview, require a new preview and confirmation. Remove only approved,
-recognised ordinary chunk objects with zero counts. Recheck each candidate's
-path and ownership before unlinking it. Stop on failure and recompute on
+manifest and continue counting. Also reject detectable history or version
+sequence gaps. If the candidate set, identity or payload changed since
+preview, display the new plan and require a fresh invocation and confirmation.
+Remove only approved, recognised ordinary chunk objects with zero counts.
+Reject objects with NTFS alternate data streams. Recheck each candidate's
+path, ownership and streams on its open deletion handle. Stop on failure and recompute on
 retry. Use individual deletions only and leave retention manual.
 
-Enumeration cannot discover a manifest whose entire directory entry has
-disappeared without a separate inventory. An operator who knows history is
-missing should recover the store from backup before approving reclaim.
+Enumeration can detect sequence gaps. It cannot establish that the latest
+or sole manifest disappeared when the remaining entries still form a valid
+sequence. V1 supports empty reserved history directories. A chunk referenced
+only by a vanished manifest can therefore look unreferenced. An operator
+who knows history is missing should recover the store before approving reclaim.
 
 If manual version retirement is approved later in 5.5, publish an immutable
 `<version>.retired` marker beside the manifest instead of deleting the

@@ -1,6 +1,6 @@
 # FolderFlow Guardian architecture
 
-Current feature checkpoint includes Phase 5.4 file restoration. The application is a C++17
+Current feature checkpoint includes Phase 5.5 orphan cleanup. The application is a C++17
 console tool for one selected root at a time. Windows is the primary verified
 platform. See the [traceability matrix](REQUIREMENTS_TRACEABILITY.md) for test
 coverage and open requirements.
@@ -29,7 +29,7 @@ flowchart TD
     Undo --> Journal
     Dispatch --> Search["Read and search a saved V1 index"]
     Dispatch --> Quarantine["Quarantine, list and restore by recovery ID"]
-    Dispatch --> Versions["Save, list, show and restore file versions, report chunk references"]
+    Dispatch --> Versions["Save, inspect and restore versions, preview and reclaim orphan chunks"]
 ```
 
 The diagram shows data dependencies. Storage, duplicate detection, and index
@@ -52,6 +52,7 @@ quarantine, and loading or searching an existing index do not require a scan.
 | [duplicate_detector.cpp](../src/duplicate_detector.cpp) | `detectDuplicates` buckets by size, hashes candidates with `hashFile`, then compares bytes using `compareFiles`. `runDuplicateDetection` reports groups, logical-byte estimates and unverifiable files. |
 | [quarantine.cpp](../src/quarantine.cpp) | `quarantineFile` moves one explicitly chosen file and records its metadata. `listQuarantine` reports record state. `restoreQuarantine` uses the recovery ID and refuses an occupied original destination. |
 | [version_store.cpp](../src/version_store.cpp) | `restoreVersion` loads a selected content version from the catalog, streams its ordered chunks, verifies the temporary output and publishes it without replacement. |
+| [Version-store cleanup](../learnings/phase5-5.5-safe-chunk-cleanup.md) | `runChunkCleanup` plans orphan deletion from confirmed, revalidated store data. `deleteCleanupObject` rechecks the object before removing it by handle. |
 
 ## Algorithms and failure behavior
 
@@ -86,7 +87,7 @@ quarantine, and loading or searching an existing index do not require a scan.
 | `.folderflow-quarantine/<id>/record.txt` and `payload` | `FOLDERFLOW_QUARANTINE_V1` stores the original path, stored path, size and status. The payload is the whole moved file. Restoration checks the record, size, parent path and destination. | A path/size sanity check with no content integrity proof. Windows and supported Linux filesystems have no-replace move implementations. Crash-atomic recovery and a retention policy are open. |
 | `.folderflow-versions/files/<file-id>/<version>.ffv` and `chunks/<chunk-id>.bin` | `FOLDERFLOW_VERSION 1` records metadata and ordered chunk references. `version_store.cpp` rebuilds reference counts under the store lock, groups live IDs by length and FNV-1a, and reuses candidates only after comparing bytes. New chunks publish before the manifest. | Local Windows NTFS. Reports describe manifest references without validating current payload bytes. Failed saves can leave unreferenced chunks outside the reuse index. |
 
-Chunk reclamation and folder snapshots remain open. The scanner
+Folder snapshots remain open. The scanner
 and duplicate detector use transient read buffers. The saved index, undo
 archives, and quarantine payloads have the distinct roles described above.
 

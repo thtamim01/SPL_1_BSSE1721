@@ -117,3 +117,14 @@ store is unchanged, and covers bad payloads, manifests and unsafe
 destinations. The dispatcher test uses a test-build hook to create an
 occupying destination after verification and before native publication.
 [Recorded Windows evidence](../learnings/phase5-5.4-file-reconstruction-and-restoration.md#windows-verification)
+
+## Phase 5.5 cleanup
+
+Disposable fixtures check preview, cancellation, multiple orphans, shared
+references, catalog gaps, unreadable records, corrupt payloads and unsafe
+objects. The dispatcher simulates a changed candidate during confirmation,
+a new contender for the store lock, and a failure after one deletion.
+The integration suite also exercises stale confirmation across two CLI
+processes, preserves alternate streams, and compares restored historical
+bytes after reuse of a deleted orphan ID.
+[Recorded Windows evidence](../learnings/phase5-5.5-safe-chunk-cleanup.md#windows-verification)
